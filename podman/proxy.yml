@@ -1,0 +1,28 @@
+services:
+  qora:
+    image: ${QORA_IMAGE:-docker.io/qora-rs/qora:latest}
+    ports:
+      - 0.0.0.0:80:80/tcp
+      - 0.0.0.0:443:443/tcp
+      - 0.0.0.0:443:443/udp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    environment:
+      RUST_LOG: info
+    volumes:
+      - ${QORA_DATA_DIR:-/srv/qora/data}:/var/lib/qora
+      - ${QORA_CONFIG:-/etc/qora/qora.yaml}:/etc/qora/qora.yaml:ro
+    restart: always
+    mem_limit: 512M
+    cpus: '1'
+    networks:
+      edge_net:
+        aliases:
+          - qora
+
+networks:
+  edge_net:
+    external: true
+    name: ${QORA_NETWORK:-edge_net}

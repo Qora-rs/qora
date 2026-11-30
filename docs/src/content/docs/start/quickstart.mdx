@@ -1,0 +1,67 @@
+---
+title: Quick start
+description: Run Qora locally and send a request through it.
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+Run a local origin and proxy to it. This example uses plain HTTP and listens
+only on loopback. You need Rust 1.95 or newer, a Rust build environment with
+CMake and a C toolchain, and `curl`.
+
+<Steps>
+
+1. From the repository root, build the Qora binary and the bundled test origin:
+
+   ```sh
+   cargo build --workspace --release --locked
+   ./target/release/qora --version
+   ```
+
+2. Save this as `qora.yaml`:
+
+   ```yaml
+   listeners:
+     http: ["127.0.0.1:8080"]
+     https: []
+     quic: []
+   docker:
+     enabled: false
+   tls:
+     self_signed:
+       enabled: false
+   routes:
+     - id: local
+       upstream: http://127.0.0.1:9000
+   ```
+
+3. Start the origin in one terminal:
+
+   ```sh
+   ./target/release/bench-backend 127.0.0.1:9000 128
+   ```
+
+4. Check the file and start Qora in another:
+
+   ```sh
+   ./target/release/qora --config qora.yaml --check
+   ./target/release/qora --config qora.yaml
+   ```
+
+5. Send a request and inspect the result:
+
+   ```sh
+   curl -f http://127.0.0.1:8080/
+   curl -f http://127.0.0.1:9090/ping
+   curl -f http://127.0.0.1:9090/metrics
+   ```
+
+   The first command returns a response from the origin. `/ping` returns `OK`;
+   `/metrics` includes a `qora_http_requests_total` counter for HTTP/1.x
+   responses. Press `Ctrl+C` in both terminals to stop the processes.
+
+</Steps>
+
+To expose a service, see [container deployment](../deploy/) and
+[TLS and ACME](../../configure/tls/). To match more than one service on the same
+listener, see [routing](../../configure/routing/).

@@ -1,0 +1,32 @@
+---
+title: Qora
+description: Run and operate the Qora reverse proxy for HTTP/1.1, HTTP/2 and HTTP/3.
+template: splash
+hero:
+  title: Qora
+  tagline: A Rust reverse proxy for HTTP/1.1, HTTP/2 and HTTP/3. Define routes in YAML or discover services from Docker Compose and Swarm.
+  image:
+    file: ../../assets/traffic.svg
+    alt: TCP and QUIC traffic enters Qora and is routed to two origins.
+  actions:
+    - text: Run Qora locally
+      link: ./start/quickstart/
+      icon: right-arrow
+    - text: Configuration reference
+      link: ./configure/reference/
+      icon: open-book
+      variant: minimal
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## What are you setting up?
+
+<CardGrid>
+  <LinkCard title="Container deployment" description="Run the image, mount certificate state and decide how Qora reaches your origins." href="./start/deploy/" />
+  <LinkCard title="Routing and balancing" description="Match requests, rewrite paths and distribute traffic across healthy origins." href="./configure/routing/" />
+  <LinkCard title="Proxy recipes with labels" description="Copy Compose examples for routes, rewrites, middleware, auth, and replica discovery." href="./configure/label-recipes/" />
+  <LinkCard title="TLS and certificates" description="Serve HTTP/3, issue certificates with ACME and configure client authentication." href="./configure/tls/" />
+  <LinkCard title="Prometheus and liveness" description="Scrape request metrics and inspect which upstreams Qora sees." href="./operate/observability/" />
+  <LinkCard title="Migration" description="Translate Traefik 1.7 configuration and validate the cutover." href="./start/migrate/" />
+</CardGrid>

@@ -1,0 +1,36 @@
+listeners:
+  http: ["0.0.0.0:8080"]
+  https: ["0.0.0.0:8443"]
+  quic: ["0.0.0.0:8443"]
+
+tls:
+  http2: true
+  self_signed:
+    enabled: true
+    dir: bench/certs
+    days: 30
+    hosts: ["localhost", "127.0.0.1"]
+  acme:
+    enabled: false
+
+docker:
+  enabled: false
+
+runtime:
+  threads: 0
+  quic_threads: 0
+  work_stealing: true
+  upstream_keepalive_pool_size: 256
+  route_timeout_ms: 30000
+  advertise_h3: true
+  forwarded: true
+
+log:
+  access_log: false
+  errors: false
+
+routes:
+  - id: bench
+    host: "*"
+    path: /
+    upstream: http://127.0.0.1:9000

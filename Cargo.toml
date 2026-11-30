@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/qora-core",
+    "crates/qora-server",
+    "crates/qora-bench",
+    "crates/qora-backend",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "MIT"
+authors = ["Qora contributors"]
+
+[workspace.dependencies]
+anyhow = "1"
+async-trait = "0.1"
+arc-swap = "1.7"
+bytes = "1"
+clap = { version = "4.5", features = ["derive", "env"] }
+futures-util = "0.3"
+h3 = "0.0.8"
+h3-quinn = "0.0.10"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "http2", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "http1", "http2", "tls12", "logging", "native-tokio"] }
+instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "rcgen", "ring"] }
+log = "0.4"
+env_logger = "0.11"
+pingora = { version = "0.9.1", features = ["proxy", "rustls"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+regex = "1"
+ipnet = { version = "2", features = ["serde"] }
+base64 = "0.23"
+bcrypt = "0.19"
+digest_auth = "0.3.1"
+hex = "0.4"
+ring = "0.17"
+subtle = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+rustls-native-certs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+thiserror = "2"
+tokio = { version = "1.54.1", features = ["full"] }
+
+[patch.crates-io]
+# Downstream listener restricted to TLS 1.3 (see vendor/pingora-core/PATCH.md).
+pingora-core = { path = "vendor/pingora-core" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"

@@ -1,0 +1,14 @@
+//! Configuration data model.
+//!
+//! Everything here is parsed once at startup (or on a route reload). Nothing in
+//! this module is touched per request except through immutable compiled routes.
+
+mod model;
+
+pub use model::{
+    parse_bool, AccessSpec, AcmeChallenge, AcmeConfig, CertSpec, CircuitBreakerSpec,
+    DigestAuthSpec, DockerConfig, FileConfig, ForwardAuthSpec, HealthCheckSpec, HostList,
+    HttpRedirect, Listeners, LoadBalance, LogConfig, MatchKind, MetricsConfig, MiddlewareSpec,
+    PathRewrite, RouteRules, RouteSpec, RuntimeConfig, SelfSignedConfig, StickyCookieSpec,
+    TlsConfig, UpstreamTlsSpec,
+};

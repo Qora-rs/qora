@@ -1,0 +1,80 @@
+---
+title: Container deployment
+description: Run Qora with Docker or Podman and persist certificate state.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+The published image target is `linux/amd64`. Use a version tag for a release or
+a `sha-<full-commit>` tag to pin a build. An upstream address in the container
+configuration must be reachable from the container. `127.0.0.1` refers to the
+Qora container itself.
+
+<Tabs>
+  <TabItem label="Docker">
+
+Copy `deploy/qora.example.yaml` to `qora.container.yaml`. Add your routes and
+set `docker.enabled: false` if you use only static YAML. The example includes
+TCP listeners on 80 and 443, and QUIC on UDP 443.
+
+```sh
+docker build --platform linux/amd64 -t qora .
+
+docker run --rm --name qora \
+  -p 80:80/tcp -p 443:443/tcp -p 443:443/udp \
+  -v "$PWD/qora.container.yaml:/etc/qora/qora.yaml:ro" \
+  -v qora-state:/var/lib/qora \
+  qora
+```
+
+To use a published image instead of building, replace the image argument with
+`docker.io/qora-rs/qora:<tag>` or your configured Docker Hub repository. When
+origins are containers, join their network and use their service names or
+[enable discovery](../../configure/docker/).
+
+  </TabItem>
+  <TabItem label="Podman Compose">
+
+The repository's `podman/proxy.yml` uses an external network. Attach your
+origins to that network and place your YAML at `/etc/qora/qora.yaml`, or
+override the path:
+
+```sh
+podman network create edge_net
+export QORA_CONFIG="$PWD/qora.container.yaml"
+export QORA_DATA_DIR="$PWD/qora-state"
+mkdir -p "$QORA_DATA_DIR"
+podman compose -f podman/proxy.yml up -d
+```
+
+| Variable | Default |
+| --- | --- |
+| `QORA_IMAGE` | `docker.io/qora-rs/qora:latest` |
+| `QORA_CONFIG` | `/etc/qora/qora.yaml` on the host |
+| `QORA_DATA_DIR` | `/srv/qora/data` on the host |
+| `QORA_NETWORK` | `edge_net` |
+
+On rootless Podman, publishing low ports depends on the host's unprivileged
+port configuration. On SELinux hosts, use suitable labeling for bind mounts.
+
+  </TabItem>
+</Tabs>
+
+## Configuration and state
+
+The image starts `qora --config /etc/qora/qora.yaml` by default. To validate a
+configuration before exposing any ports:
+
+```sh
+docker run --rm \
+  -v "$PWD/qora.container.yaml:/etc/qora/qora.yaml:ro" \
+  qora --config /etc/qora/qora.yaml --check
+```
+
+Mount any referenced PEM or credential files into their configured paths for
+the validation run too. Keep `/var/lib/qora` writable and persistent when
+using the certificate paths in the example. For automatic renewals, keep
+ACME account and certificate state across container replacements.
+
+Metrics bind to container loopback by default. See
+[observability](../../operate/observability/) for a host-only publication.

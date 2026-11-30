@@ -1,0 +1,41 @@
+# Example container configuration; mount it at /etc/qora/qora.yaml.
+listeners:
+  http: ["0.0.0.0:80"]
+  https: ["0.0.0.0:443"]
+  quic: ["0.0.0.0:443"]
+
+tls:
+  http2: true
+  self_signed:
+    enabled: true
+    dir: /var/lib/qora/selfsigned
+    days: 90
+    hosts: []
+  acme:
+    enabled: false           # Enable with an email and the desired host names.
+    directory: https://acme-v02.api.letsencrypt.org/directory
+    email: admin@example.com
+    state_dir: /var/lib/qora/acme
+    renew_before_days: 30
+    hosts: []
+
+# Discover routes from Docker labels (qora.host, qora.upstream, ...).
+docker:
+  enabled: true
+  socket: /var/run/docker.sock
+  label_prefix: qora
+  poll_interval_ms: 2000
+
+runtime:
+  browser_cache_secs: 5      # Set to 0 to disable.
+  forwarded: true
+
+log:
+  access_log: false
+  errors: true
+
+# Dedicated listener; publish it only on a trusted monitoring network.
+metrics:
+  listen: "127.0.0.1:9090"
+
+routes: []

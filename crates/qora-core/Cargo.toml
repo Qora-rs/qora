@@ -1,0 +1,26 @@
+[package]
+name = "qora-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+arc-swap.workspace = true
+bytes.workspace = true
+http.workspace = true
+log.workspace = true
+rcgen.workspace = true
+regex.workspace = true
+ipnet.workspace = true
+bcrypt.workspace = true
+base64.workspace = true
+digest_auth.workspace = true
+hex.workspace = true
+ring.workspace = true
+subtle.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

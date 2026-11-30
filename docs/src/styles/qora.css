@@ -1,0 +1,31 @@
+:root {
+  --sl-color-accent-low: #163b37;
+  --sl-color-accent: #49bf9f;
+  --sl-color-accent-high: #a9f0d9;
+  --sl-color-bg: #111d24;
+  --sl-color-bg-nav: #15252d;
+  --sl-color-bg-sidebar: #15252d;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #dbf4eb;
+  --sl-color-accent: #14765e;
+  --sl-color-accent-high: #0f5949;
+  --sl-color-bg: #fbfdfc;
+  --sl-color-bg-nav: #f0f7f4;
+  --sl-color-bg-sidebar: #f0f7f4;
+}
+
+.hero h1 {
+  letter-spacing: -0.04em;
+}
+
+.hero img {
+  width: 100%;
+  max-width: 28rem;
+  height: auto;
+}
+
+.sl-markdown-content :is(h2, h3) {
+  letter-spacing: -0.02em;
+}

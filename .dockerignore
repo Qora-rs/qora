@@ -1,0 +1,15 @@
+# Build context: source files only.
+target/
+**/target/
+.git
+.gitignore
+.github
+bench/
+scripts/
+certs/
+acme/
+*.md
+docker-compose.yml
+docker-stack.yml
+deploy/
+docs/

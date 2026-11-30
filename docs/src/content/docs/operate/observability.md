@@ -1,0 +1,68 @@
+---
+title: Metrics and health
+description: Scrape Qora with Prometheus and inspect active routes.
+---
+
+```yaml
+metrics:
+  listen: "127.0.0.1:9090"
+```
+
+This is a separate HTTP listener. Bind it to a trusted interface; it exposes
+internal route addresses and has no authentication. Set `listen: null` to
+disable it. From another network namespace, bind inside the container to
+`0.0.0.0:9090` and publish it with `-p 127.0.0.1:9090:9090` for host-only
+access, or scrape it on a private container network.
+
+| Endpoint | Meaning |
+| --- | --- |
+| `/ping` | `200 OK` if the metrics listener can respond; it does not verify origins |
+| `/metrics` | Prometheus text exposition |
+| `/api/routes` | JSON array with route IDs, source, upstream scheme, and endpoint addresses and health flags |
+
+```yaml
+scrape_configs:
+  - job_name: qora
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+```
+
+## Metric names
+
+| Metric | Type and labels |
+| --- | --- |
+| `qora_http_requests_total` | Counter by `protocol` (`http1`, `http2`, `http3`) and `class` (`none`, `1xx`–`5xx`) |
+| `qora_http_request_duration_seconds` | Histogram by `protocol` |
+| `qora_no_route_total` | Counter for unmatched requests |
+| `qora_upstream_errors_total` | Counter for upstream proxy errors |
+| `qora_reloads_total` | Counter for published routing snapshots |
+| `qora_reload_errors_total` | Counter for rejected or failed reloads |
+| `qora_routes` | Gauge for active routing entries |
+| `qora_upstream_healthy` | Gauge by `route` and `endpoint`; emitted for configured health checks |
+
+Counters reset on process restart. Request-series labels do not include
+client IPs, hostnames or paths. The route and endpoint gauge labels are
+derived from configuration and discovery.
+
+## PromQL examples
+
+Requests per second by protocol:
+
+```text
+sum by (protocol) (rate(qora_http_requests_total[5m]))
+```
+
+99th-percentile request duration in seconds by protocol:
+
+```text
+histogram_quantile(
+  0.99,
+  sum by (le, protocol) (rate(qora_http_request_duration_seconds_bucket[5m]))
+)
+```
+
+Checked endpoints currently unhealthy:
+
+```text
+qora_upstream_healthy == 0
+```

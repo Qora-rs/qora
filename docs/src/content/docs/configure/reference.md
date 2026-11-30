@@ -1,0 +1,90 @@
+---
+title: Configuration reference
+description: Qora YAML sections, defaults and reload behavior.
+---
+
+Pass `--config /path/to/qora.yaml` or set `QORA_CONFIG`. The binary defaults
+to `qora.yaml` in its working directory. Relative file paths are resolved from
+the process working directory. Check a configuration before deployment:
+
+```sh
+qora --config /etc/qora/qora.yaml --check
+```
+
+## Top-level keys
+
+| Key | Purpose |
+| --- | --- |
+| `listeners` | TCP HTTP/HTTPS binds, QUIC binds, listener aliases and PROXY protocol |
+| `routes` | Static request matches, upstreams and policies |
+| `middlewares` | Default middleware chain; a route can override an entry by name |
+| `tls` | PEMs, self-signed certificates, ACME and downstream TLS policies |
+| `docker` | Container or Swarm discovery and its label namespace |
+| `runtime` | Workers, timeouts, forwarding and redirect behavior |
+| `log` | Access and error logging |
+| `metrics` | Separate HTTP listener for liveness, metrics and routes |
+
+## Listeners
+
+```yaml
+listeners:
+  http: ["0.0.0.0:80"]
+  https: ["0.0.0.0:443"]
+  quic: ["0.0.0.0:443"]
+  named:
+    public-tls: {protocol: https, address: "0.0.0.0:443"}
+tls:
+  http2: true
+```
+
+The default is `http: ["0.0.0.0:8080"]` with no HTTPS or QUIC binds. Use `[]`
+to disable a listener type. A listener name aliases an existing nonzero bind;
+use it in `routes[].rules.entrypoints`. `http`, `https` and `quic` are reserved
+names for the protocol-wide matches.
+
+For HAProxy PROXY protocol v1/v2, configure a bind and a list of trusted peers:
+
+```yaml
+listeners:
+  http: ["10.0.0.20:8080"]
+  proxy_protocol:
+    "10.0.0.20:8080": ["10.0.0.5/32"]
+```
+
+This bind requires a PROXY header and accepts only the listed transport peers.
+Use a separate bind for traffic that arrives without PROXY framing. PROXY
+protocol applies to TCP listeners, including TLS, and does not apply to QUIC.
+
+## Runtime and logging
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `runtime.threads` | `0` | Default Pingora worker count |
+| `runtime.work_stealing` | `true` | Enable work stealing in Pingora |
+| `runtime.quic_threads` | `0` | Use available CPUs for QUIC workers and endpoints |
+| `runtime.upstream_keepalive_pool_size` | `128` | Pingora upstream pool size |
+| `runtime.route_timeout_ms` | `30000` | Default timeout for routes |
+| `runtime.advertise_h3` | `true` | Advertise HTTP/3 with `Alt-Svc` when a QUIC listener exists |
+| `runtime.forwarded` | `true` | Supply forwarding headers to upstreams |
+| `runtime.trusted_proxies` | `[]` | CIDRs permitted to supply incoming forwarding chains |
+| `runtime.http_redirect` | `issued` | Redirect HTTP for hosts with issued certificates; alternatives are `always` and `off` |
+| `runtime.https_redirect_port` | unset | Override the external HTTPS redirect port |
+| `runtime.browser_cache_secs` | `5` | Private browser TTL for eligible body-less GET requests with a `200` response; `0` disables it |
+| `log.access_log` | `false` | Enable per-request logging |
+| `log.errors` | `true` | Enable proxy error details |
+| `metrics.listen` | `"127.0.0.1:9090"` | Metrics and liveness bind; use `null` to disable |
+
+`RUST_LOG` controls the log filter and defaults to `info`. See
+[observability](../../operate/observability/) for the endpoint and metric
+reference.
+
+## Reload or restart?
+
+Routes, global middleware, Docker discovery settings and certificate mappings
+can reload when the YAML changes. Invalid static routes or unreadable PEMs
+prevent the new routing snapshot from being applied. For a running service,
+restart after changing binds, listener aliases, PROXY policy, runtime options,
+log settings, downstream handshake policy or ACME settings.
+
+See [routing](../routing/), [Docker labels](../docker/), [access and middleware](../access/)
+and [TLS](../tls/) for the fields on those sections.
