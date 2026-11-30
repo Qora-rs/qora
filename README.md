@@ -6,6 +6,7 @@ services labeled with `qora.*`. Qora supports health-based load balancing,
 route-level access policies, ACME certificates and Prometheus metrics.
 
 **[Documentation](https://qora-rs.github.io/qora/)** ·
+[Qora vs. Traefik](https://qora-rs.github.io/qora/operate/traefik-benchmark/) ·
 [Quick start source](docs/src/content/docs/start/quickstart.mdx) ·
 [Configuration reference source](docs/src/content/docs/configure/reference.md)
 
