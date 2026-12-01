@@ -16,29 +16,33 @@ struct Child {
     index: u32,
 }
 
-#[derive(Debug, Default)]
-struct Node {
+#[derive(Debug)]
+struct Node<T> {
     label: Box<[u8]>,
     children: Vec<Child>,
-    route: Option<Arc<CompiledRoute>>,
+    value: Option<T>,
 }
 
-/// Byte radix tree of path prefixes. Longest matching prefix wins.
+/// Byte radix tree of path prefixes.
 #[derive(Debug)]
-pub struct PrefixTrie {
-    nodes: Vec<Node>,
+pub(super) struct PrefixTrie<T> {
+    nodes: Vec<Node<T>>,
 }
 
-impl Default for PrefixTrie {
+impl<T> Default for PrefixTrie<T> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl PrefixTrie {
+impl<T> PrefixTrie<T> {
     fn new() -> Self {
         Self {
-            nodes: vec![Node::default()],
+            nodes: vec![Node {
+                label: Box::default(),
+                children: Vec::new(),
+                value: None,
+            }],
         }
     }
 
@@ -50,13 +54,13 @@ impl PrefixTrie {
             .map(|idx| children[idx].index as usize)
     }
 
-    fn add_child(&mut self, node: usize, path: &[u8], route: Arc<CompiledRoute>) {
+    fn add_child(&mut self, node: usize, path: &[u8], value: T) {
         debug_assert!(!path.is_empty());
         let index = self.nodes.len() as u32;
         self.nodes.push(Node {
             label: path.to_vec().into_boxed_slice(),
             children: Vec::new(),
-            route: Some(route),
+            value: Some(value),
         });
         let children = &mut self.nodes[node].children;
         let pos = children
@@ -74,13 +78,13 @@ impl PrefixTrie {
     fn split(&mut self, node: usize, common: usize) {
         let old_label = std::mem::take(&mut self.nodes[node].label);
         let old_children = std::mem::take(&mut self.nodes[node].children);
-        let old_route = self.nodes[node].route.take();
+        let value = self.nodes[node].value.take();
         let suffix = old_label[common..].to_vec().into_boxed_slice();
         let index = self.nodes.len() as u32;
         self.nodes.push(Node {
             label: suffix,
             children: old_children,
-            route: old_route,
+            value,
         });
         self.nodes[node].label = old_label[..common].to_vec().into_boxed_slice();
         self.nodes[node].children = vec![Child {
@@ -91,10 +95,10 @@ impl PrefixTrie {
 
     /// Insert a normalized prefix. `/` maps to the root, whose route matches
     /// every path.
-    fn insert(&mut self, path: &str, route: Arc<CompiledRoute>) {
+    pub(super) fn insert(&mut self, path: &str, value: T) {
         debug_assert!(path.starts_with('/'));
         if path == "/" {
-            self.nodes[0].route = Some(route);
+            self.nodes[0].value = Some(value);
             return;
         }
         let mut rest = path.as_bytes();
@@ -105,7 +109,7 @@ impl PrefixTrie {
             if common == label.len() {
                 rest = &rest[common..];
                 if rest.is_empty() {
-                    self.nodes[node].route = Some(route);
+                    self.nodes[node].value = Some(value);
                     return;
                 }
                 match self.find_child(node, rest[0]) {
@@ -113,7 +117,7 @@ impl PrefixTrie {
                         node = child;
                     }
                     None => {
-                        self.add_child(node, rest, route);
+                        self.add_child(node, rest, value);
                         return;
                     }
                 }
@@ -123,28 +127,30 @@ impl PrefixTrie {
                 self.split(node, common);
                 rest = &rest[common..];
                 if rest.is_empty() {
-                    self.nodes[node].route = Some(route);
+                    self.nodes[node].value = Some(value);
                 } else {
-                    self.add_child(node, rest, route);
+                    self.add_child(node, rest, value);
                 }
                 return;
             }
         }
     }
 
-    fn lookup(&self, path: &str) -> Option<&Arc<CompiledRoute>> {
+    #[inline]
+    pub(super) fn visit_matches<'a>(&'a self, path: &str, mut visit: impl FnMut(&'a T)) {
         let bytes = path.as_bytes();
         let mut node = 0usize;
         let mut pos = 0usize;
-        let mut best = None;
         loop {
             let current = &self.nodes[node];
             if !bytes[pos..].starts_with(&current.label) {
                 break;
             }
             pos += current.label.len();
-            if current.route.is_some() && (node == 0 || boundary_at(bytes, pos)) {
-                best = current.route.as_ref();
+            if let Some(value) = &current.value {
+                if node == 0 || boundary_at(bytes, pos) {
+                    visit(value);
+                }
             }
             if pos == bytes.len() {
                 break;
@@ -154,6 +160,12 @@ impl PrefixTrie {
                 None => break,
             }
         }
+    }
+
+    #[inline]
+    fn lookup(&self, path: &str) -> Option<&T> {
+        let mut best = None;
+        self.visit_matches(path, |value| best = Some(value));
         best
     }
 }
@@ -177,7 +189,7 @@ fn boundary_at(bytes: &[u8], pos: usize) -> bool {
 #[derive(Debug, Default)]
 pub struct PathRouter {
     exact: HashMap<Box<str>, Arc<CompiledRoute>>,
-    prefixes: PrefixTrie,
+    prefixes: PrefixTrie<Arc<CompiledRoute>>,
 }
 
 impl PathRouter {
@@ -194,7 +206,7 @@ impl PathRouter {
 #[derive(Debug, Default)]
 pub struct PathRouterBuilder {
     exact: HashMap<Box<str>, Arc<CompiledRoute>>,
-    prefixes: PrefixTrie,
+    prefixes: PrefixTrie<Arc<CompiledRoute>>,
 }
 
 impl PathRouterBuilder {

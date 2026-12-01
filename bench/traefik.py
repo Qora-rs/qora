@@ -307,6 +307,7 @@ def run(args):
     origin = f"http://127.0.0.1:{origin_port}"
     targets = {
         "qora": (args.qora_image, ("--config", "/bench/qora.json"), {"h1", "h2", "h3"}),
+        "qora-baseline": (args.qora_baseline_image, ("--config", "/bench/qora.json"), {"h1", "h2", "h3"}),
         "nginx": (args.nginx_image, ("nginx", "-g", "daemon off;", "-c", "/bench/nginx.conf"), {"h1", "h2", "h3"}),
         "traefik3": (args.traefik_image, ("--configFile=/bench/traefik-v3.yml",), {"h1", "h2", "h3"}),
         "traefik1": (args.legacy_image, ("--configFile=/bench/traefik-v1.toml",), {"h1", "h2"}),
@@ -379,6 +380,7 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for JSON results and logs")
     parser.add_argument("--backend", type=Path, default=Path("target/release/bench-backend"))
     parser.add_argument("--qora-image", default="qora:benchmark")
+    parser.add_argument("--qora-baseline-image", help="second Qora image for an interleaved comparison")
     parser.add_argument("--nginx-image", default="nginx:alpine")
     parser.add_argument("--traefik-image", default="traefik:v3.8.0")
     parser.add_argument("--legacy-image", default="traefik:v1.7.30")
@@ -387,13 +389,16 @@ def main():
     parser.add_argument("--client-cpus", default="4-7")
     parser.add_argument("--protocols", nargs="+", choices=PROTOCOLS, default=list(PROTOCOLS))
     target_names = ("qora", "nginx", "traefik3", "traefik1")
-    parser.add_argument("--targets", nargs="+", choices=target_names, default=list(target_names))
+    parser.add_argument("--targets", nargs="+", choices=(*target_names, "qora-baseline"),
+                        default=list(target_names))
     parser.add_argument("--rates", nargs="+", type=int, default=[2000, 8000, 16000, 32000, 64000])
     parser.add_argument("--seconds", type=int, default=4)
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--connections", type=int, default=64)
     parser.add_argument("--body-bytes", type=int, default=128)
     args = parser.parse_args()
+    if "qora-baseline" in args.targets and not args.qora_baseline_image:
+        parser.error("--targets qora-baseline requires --qora-baseline-image")
     cpu_groups = [cpu_set(cpus) for cpus in (args.proxy_cpus, args.origin_cpus, args.client_cpus)]
     if any(not group for group in cpu_groups) or sum(map(len, cpu_groups)) != len(set.union(*cpu_groups)):
         parser.error("CPU groups must be nonempty and must not overlap")

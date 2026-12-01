@@ -219,7 +219,8 @@ impl BodyReader {
         }
     }
 
-    pub fn init_chunked(&mut self, buf_to_rewind: &[u8]) {
+    #[cfg(test)]
+    fn init_chunked(&mut self, buf_to_rewind: &[u8]) {
         self.body_state = PS::Chunked(0, 0, 0, 0);
         self.prepare_buf(buf_to_rewind);
     }
@@ -269,7 +270,8 @@ impl BodyReader {
         }
     }
 
-    pub fn init_close_delimited(&mut self, buf_to_rewind: &[u8]) {
+    #[cfg(test)]
+    fn init_close_delimited(&mut self, buf_to_rewind: &[u8]) {
         self.prepare_buf(buf_to_rewind);
         self.body_state = PS::UntilClose(0);
     }
@@ -305,6 +307,20 @@ impl BodyReader {
     pub fn get_body(&self, buf_ref: &BufRef) -> &[u8] {
         // TODO: these get_*() could panic. handle them better
         buf_ref.get(self.body_buf.as_ref().unwrap())
+    }
+
+    /// After framing reaches the end, transfer the final buffer to the caller.
+    /// Earlier chunks still copy so the read buffer can be reused.
+    pub(super) fn take_body_bytes(&mut self, range: &BufRef) -> Bytes {
+        if self.body_complete() {
+            let buffer = self
+                .body_buf
+                .take()
+                .expect("body read into buffer")
+                .freeze();
+            return range.get_bytes(&buffer);
+        }
+        Bytes::copy_from_slice(self.get_body(range))
     }
 
     #[allow(dead_code)]

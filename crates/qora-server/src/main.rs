@@ -21,6 +21,10 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
+// Request and protocol state allocate frequently across worker threads.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Debug, Parser)]
 #[command(name = "qora", version, about = "HTTP/1.1, HTTP/2 and HTTP/3 reverse proxy")]
 struct Args {

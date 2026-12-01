@@ -8,7 +8,7 @@ use crate::compression::CompressionPolicy;
 use crate::config::MatchKind;
 use crate::middleware::Middleware;
 use crate::route::compiler::HostKey;
-use crate::route::path::PathRouter;
+use crate::route::path::{PathRouter, PrefixTrie};
 use crate::route::rules::{EntryPoint, Rewrite, Rules};
 use crate::route::upstream::Upstream;
 use crate::route::{host_is_lowercase, strip_host_port};
@@ -75,7 +75,8 @@ pub struct Router {
     default_host: Option<HostRoutes>,
     pub health_routes: Vec<Arc<CompiledRoute>>,
     pub routes: Vec<Arc<CompiledRoute>>,
-    conditional: Vec<ConditionalRoute>,
+    preferred: ConditionalPaths,
+    fallback: ConditionalPaths,
 }
 
 #[derive(Debug)]
@@ -87,14 +88,91 @@ pub(super) struct ConditionalRoute {
     pub route: Arc<CompiledRoute>,
 }
 
-impl ConditionalRoute {
-    fn matches_path(&self, path: &str) -> bool {
-        self.path == path
-            || (self.kind == MatchKind::Prefix
-                && (self.path == "/"
-                    || path
-                        .strip_prefix(&self.path)
-                        .is_some_and(|tail| tail.starts_with('/'))))
+#[derive(Debug, Default)]
+struct ConditionalPaths {
+    routes: Vec<ConditionalRoute>,
+    exact: HashMap<String, Vec<usize>>,
+    prefixes: Option<PrefixTrie<Vec<usize>>>,
+}
+
+impl ConditionalPaths {
+    fn new(routes: Vec<ConditionalRoute>) -> Self {
+        let mut paths = Self {
+            routes,
+            ..Self::default()
+        };
+        if paths.routes.len() <= 1 {
+            return paths;
+        }
+        let mut prefixes = HashMap::new();
+        for (rank, route) in paths.routes.iter().enumerate() {
+            let index = match route.kind {
+                MatchKind::Exact => &mut paths.exact,
+                MatchKind::Prefix => &mut prefixes,
+            };
+            index.entry(route.path.clone()).or_default().push(rank);
+        }
+        if !prefixes.is_empty() {
+            let mut trie = PrefixTrie::default();
+            for (path, ranks) in prefixes {
+                trie.insert(&path, ranks);
+            }
+            paths.prefixes = Some(trie);
+        }
+        paths
+    }
+
+    fn find(
+        &self,
+        host: Option<&str>,
+        uri: &Uri,
+        method: &Method,
+        headers: &HeaderMap,
+        entrypoint: EntryPoint,
+        listener_name: Option<&str>,
+    ) -> Option<Arc<CompiledRoute>> {
+        let matches = |route: &ConditionalRoute| {
+            route.hosts.iter().any(|key| key.matches(host))
+                && route
+                    .rules
+                    .matches(host, uri, method, headers, entrypoint, listener_name)
+        };
+        let path = uri.path();
+        match self.routes.as_slice() {
+            [] => return None,
+            [route] => {
+                let path_matches = route.path == path
+                    || (route.kind == MatchKind::Prefix
+                        && (route.path == "/"
+                            || path
+                                .strip_prefix(&route.path)
+                                .is_some_and(|tail| tail.starts_with('/'))));
+                return (path_matches && matches(route)).then(|| route.route.clone());
+            }
+            _ => {}
+        }
+        let mut best = self.routes.len();
+        // All buckets use the same rank, so priority and config order win
+        // across exact paths and every matching prefix.
+        let mut check = |candidates: &Vec<usize>| {
+            for &rank in candidates {
+                if rank >= best {
+                    break;
+                }
+                let route = &self.routes[rank];
+                if matches(route) {
+                    best = rank;
+                    break;
+                }
+            }
+        };
+        if let Some(candidates) = self.exact.get(path) {
+            check(candidates);
+        }
+        if let Some(prefixes) = &self.prefixes {
+            prefixes.visit_matches(path, check);
+        }
+        self.routes.get(best).map(|route| route.route.clone())
     }
 }
 
@@ -109,6 +187,8 @@ impl Router {
         // Longest suffix first so `*.a.example.com` wins over `*.example.com`.
         wildcard_hosts.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
         conditional.sort_by_key(|route| std::cmp::Reverse(route.rules.priority));
+        let fallback =
+            conditional.split_off(conditional.partition_point(|route| route.rules.priority >= 0));
         let health_routes = routes
             .iter()
             .filter(|route| route.health_check.is_some())
@@ -123,7 +203,8 @@ impl Router {
             default_host,
             health_routes,
             routes,
-            conditional,
+            preferred: ConditionalPaths::new(conditional),
+            fallback: ConditionalPaths::new(fallback),
         }
     }
 
@@ -137,34 +218,17 @@ impl Router {
         entrypoint: EntryPoint,
         listener_name: Option<&str>,
     ) -> Option<Arc<CompiledRoute>> {
-        if self.conditional.is_empty() {
+        if self.preferred.routes.is_empty() && self.fallback.routes.is_empty() {
             return self.resolve(host, uri.path());
         }
         let name = host.map(strip_host_port);
-        let (preferred, fallback) = self.conditional.split_at(
-            self.conditional
-                .partition_point(|route| route.rules.priority >= 0),
-        );
-        let find = |routes: &[ConditionalRoute]| {
-            routes
-                .iter()
-                .find(|route| {
-                    route.matches_path(uri.path())
-                        && route.hosts.iter().any(|host| host.matches(name))
-                        && route.rules.matches(
-                            name,
-                            uri,
-                            method,
-                            headers,
-                            entrypoint,
-                            listener_name,
-                        )
-                })
-                .map(|route| route.route.clone())
-        };
-        find(preferred)
+        self.preferred
+            .find(name, uri, method, headers, entrypoint, listener_name)
             .or_else(|| self.resolve(host, uri.path()))
-            .or_else(|| find(fallback))
+            .or_else(|| {
+                self.fallback
+                    .find(name, uri, method, headers, entrypoint, listener_name)
+            })
     }
 
     /// Resolve a request. `host` may contain a port. Exact hosts win over

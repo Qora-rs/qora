@@ -584,6 +584,51 @@ mod tests {
     }
 
     #[test]
+    fn conditional_index_preserves_priority_order_and_path_boundaries() {
+        let route = |id: &str, path, match_kind, priority: Option<i32>| RouteSpec {
+            id: Some(id.into()),
+            match_kind,
+            rules: priority.map(|priority| crate::config::RouteRules {
+                priority,
+                methods: vec!["GET".into()],
+                ..Default::default()
+            }),
+            ..spec("api.example.com", path, "http://127.0.0.1:9001")
+        };
+        use MatchKind::{Exact, Prefix};
+        let specs = [
+            route("wide", "/api", Prefix, Some(10)),
+            route("narrow", "/api/v1", Prefix, Some(10)),
+            route("exact", "/api/v1", Exact, Some(10)),
+            route("higher", "/api/v2", Exact, Some(11)),
+            route("ordinary", "/about", Exact, None),
+            route("fallback", "/", Prefix, Some(-1)),
+        ];
+        let compiled = compile(
+            &specs,
+            &MiddlewareRegistry::default(),
+            CompileOptions::default(),
+        );
+        assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
+        for (path, expected) in [
+            ("/api/v1", "wide"),
+            ("/api/v2?tab=1", "higher"),
+            ("/apix", "fallback"),
+            ("/about", "ordinary"),
+        ] {
+            let found = compiled.router.resolve_request(
+                Some("API.EXAMPLE.COM:443"),
+                &path.parse().unwrap(),
+                &http::Method::GET,
+                &http::HeaderMap::new(),
+                crate::route::EntryPoint::Http,
+                None,
+            );
+            assert_eq!(found.unwrap().id.as_ref(), expected, "{path}");
+        }
+    }
+
+    #[test]
     fn compiles_and_resolves_hosts_paths() {
         let registry = MiddlewareRegistry::default();
         let specs = vec![

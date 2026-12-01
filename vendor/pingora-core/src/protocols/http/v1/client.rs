@@ -38,7 +38,7 @@ pub struct HttpSession {
     response_header_read_buf: BytesMut,
     pub(crate) underlying_stream: Stream,
     raw_header: Option<BufRef>,
-    preread_body: Option<BufRef>,
+    preread_body: BytesMut,
     body_reader: BodyReader,
     body_writer: BodyWriter,
     // timeouts:
@@ -85,7 +85,7 @@ impl HttpSession {
             buf: Bytes::new(), // zero size, will be replaced by parsed header later
             response_header_read_buf: BytesMut::new(),
             raw_header: None,
-            preread_body: None,
+            preread_body: BytesMut::new(),
             body_reader: BodyReader::new(true),
             body_writer: BodyWriter::new(),
             keepalive_timeout: KeepaliveStatus::Off,
@@ -233,7 +233,7 @@ impl HttpSession {
 
     fn clear_response_header_read_state(&mut self) {
         self.response_header_read_buf.clear();
-        self.preread_body = None;
+        self.preread_body = BytesMut::new();
     }
 
     fn fail_response_header_read<T>(&mut self, e: pingora_error::BError) -> Result<T> {
@@ -258,9 +258,8 @@ impl HttpSession {
             // Move these bytes into response_header_read_buf so that if parsing the
             // next header is cancelled, a future call can resume without dropping the
             // preread bytes.
-            if let Some(preread) = self.preread_body.take().filter(|b| !b.is_empty()) {
-                self.response_header_read_buf
-                    .put_slice(preread.get(&self.buf));
+            if !self.preread_body.is_empty() {
+                self.response_header_read_buf = std::mem::take(&mut self.preread_body);
             } else {
                 // If this next read_response call completes successfully, self.buf
                 // will be reset to the last response + any body.
@@ -276,7 +275,6 @@ impl HttpSession {
                 let parsed = parse_resp_buffer(&mut resp, &self.response_header_read_buf);
                 match parsed {
                     HeaderParseState::Complete(s) => {
-                        let total_read = self.response_header_read_buf.len();
                         let base = self.response_header_read_buf.as_ptr() as usize;
                         let mut header_refs = Vec::<KVRef>::with_capacity(resp.headers.len());
 
@@ -305,7 +303,9 @@ impl HttpSession {
                             return self.fail_response_header_read(e);
                         }
 
-                        let buf = std::mem::take(&mut self.response_header_read_buf).freeze();
+                        let mut buf = std::mem::take(&mut self.response_header_read_buf);
+                        self.preread_body = buf.split_off(s);
+                        let buf = buf.freeze();
 
                         for header in header_refs {
                             let header_name = header.get_name_bytes(&buf);
@@ -334,7 +334,6 @@ impl HttpSession {
                         }
 
                         self.raw_header = Some(BufRef(0, s));
-                        self.preread_body = Some(BufRef(s, total_read));
                         self.buf = buf;
                         self.response_header = Some(response_header);
                         if let Err(e) = self.validate_response() {
@@ -477,6 +476,13 @@ impl HttpSession {
     /// Return `Ok(Some(ref)) after a successful read.
     /// Return `Ok(None)` if there is no more body to read.
     pub async fn read_body_ref(&mut self) -> Result<Option<&[u8]>> {
+        Ok(self
+            .read_body_range()
+            .await?
+            .map(|range| self.body_reader.get_body(&range)))
+    }
+
+    async fn read_body_range(&mut self) -> Result<Option<BufRef>> {
         let result = match self.read_timeout {
             Some(t) => match timeout(t, self.do_read_body()).await {
                 Ok(res) => res,
@@ -485,19 +491,18 @@ impl HttpSession {
             None => self.do_read_body().await,
         };
 
-        result.map(|maybe_body| {
-            maybe_body.map(|body_ref| {
-                let slice = self.body_reader.get_body(&body_ref);
-                self.body_recv = self.body_recv.saturating_add(slice.len());
-                slice
-            })
-        })
+        if let Ok(Some(ref body)) = result {
+            self.body_recv = self.body_recv.saturating_add(body.len());
+        }
+        result
     }
 
     /// Similar to [`Self::read_body_ref`] but return `Bytes` instead of a slice reference.
     pub async fn read_body_bytes(&mut self) -> Result<Option<Bytes>> {
-        let read = self.read_body_ref().await?;
-        Ok(read.map(Bytes::copy_from_slice))
+        Ok(self
+            .read_body_range()
+            .await?
+            .map(|range| self.body_reader.take_body_bytes(&range)))
     }
 
     /// Upstream response body bytes received (payload only; excludes headers/framing).
@@ -677,8 +682,6 @@ impl HttpSession {
     fn init_body_reader(&mut self) {
         if self.body_reader.need_init() {
             // follow https://datatracker.ietf.org/doc/html/rfc9112#section-6.3
-            let preread_body = self.preread_body.as_ref().unwrap().get(&self.buf[..]);
-
             let upgraded = if let Some(code) = self.get_status() {
                 match code.as_u16() {
                     101 => self.is_upgrade_req(),
@@ -688,7 +691,8 @@ impl HttpSession {
                     }
                     204 | 304 => {
                         // no body by definition
-                        self.body_reader.init_content_length(0, preread_body);
+                        self.body_reader
+                            .init_content_length_owned(0, std::mem::take(&mut self.preread_body));
                         return;
                     }
                     _ => false,
@@ -699,21 +703,23 @@ impl HttpSession {
 
             if let Some(req) = self.request_written.as_ref() {
                 if req.method == http::method::Method::HEAD {
-                    self.body_reader.init_content_length(0, preread_body);
+                    self.body_reader
+                        .init_content_length_owned(0, std::mem::take(&mut self.preread_body));
                     return;
                 }
             }
 
+            let preread_body = std::mem::take(&mut self.preread_body);
             if upgraded {
-                self.body_reader.init_close_delimited(preread_body);
+                self.body_reader.init_close_delimited_owned(preread_body);
                 self.close_delimited_resp = true;
             } else if self.is_chunked_encoding() {
                 // if chunked encoding, content-length should be ignored
-                self.body_reader.init_chunked(preread_body);
+                self.body_reader.init_chunked_owned(preread_body);
             } else if let Some(cl) = self.get_content_length().unwrap_or(None) {
-                self.body_reader.init_content_length(cl, preread_body);
+                self.body_reader.init_content_length_owned(cl, preread_body);
             } else {
-                self.body_reader.init_close_delimited(preread_body);
+                self.body_reader.init_close_delimited_owned(preread_body);
                 self.close_delimited_resp = true;
             }
         }
@@ -1032,6 +1038,23 @@ mod tests_stream {
         let _ = http.read_body_ref().await.unwrap();
         let _ = http.read_body_ref().await.unwrap();
         assert_eq!(http.body_bytes_received(), 3);
+    }
+
+    #[tokio::test]
+    async fn final_preread_body_reuses_buffer_without_forwarding_overread() {
+        let input = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcunexpected";
+        let mock_io = Builder::new().read(input).build();
+        let mut http = HttpSession::new(Box::new(mock_io));
+        http.read_response().await.unwrap();
+        let preread_ptr = http.body_reader.body_buf.as_ref().unwrap().as_ptr();
+        let body = http.read_body_bytes().await.unwrap().unwrap();
+        assert_eq!(body.as_ptr(), preread_ptr);
+        assert_eq!(body.as_ref(), b"abc");
+        assert_eq!(http.body_bytes_received(), 3);
+        assert!(http.read_body_bytes().await.unwrap().is_none());
+        assert!(http.body_reader.has_bytes_overread());
+        http.respect_keepalive();
+        assert!(!http.will_keepalive());
     }
 
     #[tokio::test]
@@ -1363,7 +1386,7 @@ mod tests_stream {
 
         assert_eq!(err.etype(), &ErrorType::InvalidHTTPHeader);
         assert!(http_stream.response_header_read_buf.is_empty());
-        assert!(http_stream.preread_body.is_none());
+        assert!(http_stream.preread_body.is_empty());
     }
 
     #[tokio::test]
