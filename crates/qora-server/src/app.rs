@@ -310,11 +310,21 @@ fn start_pingora(
     let mut server = Server::new_with_opt_and_conf(Some(opt), conf);
     server.bootstrap();
 
+    use pingora::listeners::ListenerConfig;
+    use pingora::protocols::l4::stream::L4BufferSettings;
+
     let mut listeners = pingora::listeners::Listeners::new();
     if !state.config.listeners.proxy_protocol.is_empty() {
         listeners.set_pre_tls_callback(Arc::new(crate::proxy_protocol::ProxyProtocol(
             state.config.listeners.proxy_protocol.clone(),
         )));
+    }
+    // The HTTP/1 parser already buffers reads. Retain the transport write
+    // buffer to coalesce headers and short bodies on the same socket.
+    for addr in http_addrs {
+        listeners.add_listener(
+            ListenerConfig::tcp(addr.to_string()).l4_buffer(L4BufferSettings::default().read(0)),
+        );
     }
     let mut proxy = pingora::proxy::HttpProxy::new(
         QoraProxy {
@@ -330,9 +340,6 @@ fn start_pingora(
         listeners,
         proxy,
     );
-    for addr in http_addrs {
-        service.add_tcp(&addr.to_string());
-    }
     for addr in https_addrs {
         let settings = tls::pingora_tls(
             state.certs.clone(),
