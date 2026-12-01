@@ -1,0 +1,71 @@
+---
+import BenchmarkChart from './BenchmarkChart.astro';
+import { coreRuns } from '../data/proxy-2026-11-30.json';
+import { format, linearTicks, median, targets } from '../lib/benchmarks';
+
+interface Props {
+  protocol: 'h1' | 'h2' | 'h3';
+}
+
+const { protocol } = Astro.props;
+const sets = targets.filter(({ id }) => id !== 'traefik1').map((target) => ({
+  ...target,
+  runs: coreRuns.map(({ samples }) => samples.filter((row) => row.protocol === protocol && row.target === target.id)),
+}));
+const values = sets.map(({ label, style, runs }) => ({
+  label, style, values: runs.map((rows) => median(rows.map((row) => row.ok_rps / 1000))),
+}));
+const rates = coreRuns.map(({ method }) => method.proxy_cores);
+const ticks = linearTicks(Math.max(...values.flatMap((series) => series.values.map((value) => value ?? 0))), 20);
+const speedup = (value: number | null, baseline: number | null) => baseline && value ? `${format(value / baseline, 2)}×` : '—';
+---
+
+<BenchmarkChart
+  title="Successful throughput by CPU allocation"
+  description="Same 96k offered req/s and 96 connections at each setting. Bars show thousands of HTTP 200 responses per second."
+  columns={rates.map((count) => `${count} ${count === 1 ? 'core' : 'cores'}`)}
+  series={values}
+  ticks={ticks}
+  unit="k"
+  xAxis="Allocated physical cores"
+  bars
+/>
+
+<details>
+  <summary>Show speedup, CPU, p99 and memory for each core count</summary>
+  <div class="scale-table" role="region" tabindex="0" aria-label="CPU scaling measurements">
+    <table>
+      <caption>Medians of three runs. Speedup uses each proxy's one-core result.</caption>
+      <thead>
+        <tr>
+          <th scope="col">Proxy</th><th scope="col">Cores</th><th scope="col">OK/s</th>
+          <th scope="col">Speedup</th><th scope="col">p99 (ms)</th>
+          <th scope="col">CPU used</th><th scope="col">Peak MiB</th>
+        </tr>
+      </thead>
+      <tbody>
+        {sets.flatMap(({ label, runs }) => {
+          const oneCore = median(runs[0].map((row) => row.ok_rps));
+          return runs.map((samples, index) => {
+            const rps = median(samples.map((row) => row.ok_rps));
+            return (
+              <tr>
+                <th scope="row">{label}</th><td>{rates[index]}</td><td>{format(rps, 0)}</td>
+                <td>{speedup(rps, oneCore)}</td>
+                <td>{format(median(samples.map((row) => row.latency_ms.p99)))}</td>
+                <td>{format(median(samples.map((row) => row.proxy_cores)), 2)}</td>
+                <td>{format(median(samples.map((row) => row.memory_peak_mib)))}</td>
+              </tr>
+            );
+          });
+        })}
+      </tbody>
+    </table>
+  </div>
+</details>
+
+<style>
+  .scale-table { overflow-x: auto; }
+  table { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  caption { text-align: start; color: var(--sl-color-gray-2); }
+</style>

@@ -20,8 +20,9 @@ TLS-ALPN-01 and DNS-01, including a wildcard. The label test also uses Docker.
 
 ## Performance comparisons
 
-See [Qora vs. Traefik](../traefik-benchmark/) for a measured load sweep with
-throughput, latency distributions, CPU and memory for all three HTTP protocols.
+See [Qora vs. nginx and Traefik](../traefik-benchmark/) for the four-proxy load
+sweep, and [Route and CPU scaling](../scaling-benchmark/) for the path-count
+test and the 1-, 2- and 4-core results.
 
 Install `oha` and curl with HTTP/2 and HTTP/3. Build the workspace in release
 mode. Keep the load generator, origin, CPU allocation and connection counts

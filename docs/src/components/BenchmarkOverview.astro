@@ -1,0 +1,54 @@
+---
+import BenchmarkChart from './BenchmarkChart.astro';
+import { load } from '../data/proxy-2026-11-30.json';
+import { format, linearTicks, median, protocols, targets } from '../lib/benchmarks';
+
+const rate = Math.max(...load.method.rates);
+const sets = targets.map((target) => ({
+  ...target,
+  protocols: protocols.map(({ id }) => load.samples.filter((row) =>
+    row.protocol === id && row.rate === rate && row.target === target.id)),
+}));
+const series = sets.map(({ label, style, protocols: rows }) => ({
+  label, style, values: rows.map((samples) => median(samples.map((row) => row.ok_rps / 1000))),
+}));
+const ticks = linearTicks(Math.max(...series.flatMap(({ values }) => values.map((value) => value ?? 0))), 20);
+---
+
+<BenchmarkChart
+  title={`Successful responses at ${format(rate, 0)} offered req/s`}
+  description="One chart for all four proxies and every supported HTTP protocol. Bar labels show thousands of successful responses per second."
+  columns={protocols.map(({ label }) => label)}
+  series={series}
+  ticks={ticks}
+  unit="k"
+  xAxis="Downstream protocol"
+  bars
+/>
+
+<div class="summary-table" role="region" aria-label="Throughput and memory" tabindex="0">
+  <table>
+    <caption>Same load step: successful req/s / peak working set (MiB).</caption>
+    <thead>
+      <tr><th scope="col">Proxy</th>{protocols.map(({ label }) => <th scope="col">{label}</th>)}</tr>
+    </thead>
+    <tbody>
+      {sets.map(({ label, protocols: rows }) => (
+        <tr>
+          <th scope="row">{label}</th>
+          {rows.map((samples) => (
+            <td>{samples.length
+              ? `${format(median(samples.map((row) => row.ok_rps)), 0)} / ${format(median(samples.map((row) => row.memory_peak_mib)))}`
+              : '—'}</td>
+          ))}
+        </tr>
+      ))}
+    </tbody>
+  </table>
+</div>
+
+<style>
+  .summary-table { overflow-x: auto; }
+  table { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  caption { color: var(--sl-color-gray-2); text-align: start; }
+</style>

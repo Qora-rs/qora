@@ -1,33 +1,28 @@
 ---
-title: Qora vs. Traefik
-description: Throughput, latency distributions, CPU and memory from a controlled HTTP/1.1, HTTP/2 and HTTP/3 load sweep.
+title: Qora vs. nginx and Traefik
+description: Compare four proxies in one chart, then inspect throughput, latency, CPU and memory across five load levels.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import BenchmarkResults from '../../../components/BenchmarkResults.astro';
+import BenchmarkOverview from '../../../components/BenchmarkOverview.astro';
 
-Qora 0.1.0, Traefik 3.8.0 and Traefik 1.7.30 served the same 128-byte response
-through an HTTP/1.1 origin. Each proxy had two cores. We increased offered
-load from 2,000 to 64,000 requests per second to see where throughput flattened,
-latency rose and the client stopped completing its planned load.
+Qora 0.1.0, nginx 1.31.10, Traefik 3.8.0 and Traefik 1.7.30 served the same
+128-byte response through an HTTP/1.1 origin. Each proxy had two physical
+cores. All four ran in the same experiment as offered load rose from 2,000
+to 64,000 requests per second.
 
-## What changed under load
+## One chart, same load
 
-At 64k offered req/s, every proxy fell short of the target. Qora completed
-more requests on all three protocols in this setup. Each cell below shows
-**successful req/s / peak process RSS** (median of three runs at that step).
+<BenchmarkOverview />
 
-| Protocol | Qora | Traefik 3.8.0 | Traefik 1.7.30 |
-| --- | ---: | ---: | ---: |
-| HTTP/1.1 | 37.2k / 14.4 MiB | 29.7k / 158.6 MiB | 33.4k / 60.5 MiB |
-| HTTP/2 | 32.3k / 17.3 MiB | 20.6k / 148.5 MiB | 21.0k / 60.9 MiB |
-| HTTP/3 | 37.3k / 50.5 MiB | 18.0k / 161.0 MiB | — |
+At this step, nginx led HTTP/1.1 (**63.6k** vs. Qora's **35.9k** OK/s) and
+HTTP/3 (**37.9k** vs. **33.8k**). Qora led HTTP/2 (**32.1k** vs. nginx's
+**29.1k**). On HTTP/3 nginx also used a smaller peak working set, **22.4 MiB**
+vs. **43.6 MiB**. These rankings describe this offered rate and CPU budget.
 
-At 32k offered req/s, HTTP/3 p99 was **66 ms** for Qora and **1,125 ms** for
-Traefik 3.8.0. At the matched 16k step, Qora's CPU use was higher on HTTP/1.1
-(0.90 vs. 0.79 cores for Traefik 3.8.0), and lower on HTTP/2 (0.98 vs. 1.25)
-and HTTP/3 (0.90 vs. 1.56). The CPU comparison depends on both protocol and
-offered load.
+See [Route and CPU scaling](../scaling-benchmark/) for the 1-, 2- and 4-core
+comparison and the isolated test with up to 10,000 paths.
 
 ## Results by protocol
 
@@ -42,11 +37,11 @@ requests and describes successful responses only.
     <BenchmarkResults protocol="h1" />
   </TabItem>
   <TabItem label="HTTP/2">
-    <p>Qora and Traefik 3.8 used TLS 1.3. Traefik 1.7 negotiated TLS 1.2, so its result reflects both the older proxy and a different TLS version.</p>
+    <p>Qora, nginx and Traefik 3.8 used TLS 1.3. Traefik 1.7 used TLS 1.2, so its result reflects both the older proxy and a different TLS version.</p>
     <BenchmarkResults protocol="h2" />
   </TabItem>
   <TabItem label="HTTP/3">
-    <p>Traefik 1.7 has no HTTP/3 listener. This tab compares Qora and Traefik 3.8.</p>
+    <p>Traefik 1.7 has no HTTP/3 listener. This tab compares Qora, nginx and Traefik 3.8.</p>
     <BenchmarkResults protocol="h3" />
   </TabItem>
 </Tabs>
@@ -56,25 +51,27 @@ requests and describes successful responses only.
 | Setting | Value |
 | --- | --- |
 | Host | AMD Ryzen 7 5700X, Linux `7.3.6-arch1-1`, x86-64 |
-| Proxy builds | Qora `f02c451` in the release container; official `traefik:v3.8.0` and `traefik:v1.7.30` images |
+| Proxy builds | Qora `f02c451` in the release container; official nginx 1.31.10 (Alpine), `traefik:v3.8.0` and `traefik:v1.7.30` images |
 | CPU affinity | Proxy `0,1`, origin `2,3`, generator `4–7`; separate physical cores for the three roles |
 | Network and request | Linux loopback with Docker host networking, HTTP `GET /`, 128-byte body |
 | Generator | `oha` 1.16.0 with HTTP/3 support, 64 connections, one in-flight request per connection, 2-second request timeout |
-| Load | 2k, 8k, 16k, 32k and 64k offered req/s; 3 seconds per step; three repeats with rotating proxy order |
-| Proxy configuration | One static host route, no metrics scraping, discovery, compression or access logs; same ECDSA certificate |
+| Load | 2k, 8k, 16k, 32k and 64k offered req/s; 2 seconds per step; three repeats with rotating proxy order |
+| Proxy configuration | One static host route, no metrics scraping, discovery, compression or access logs; same ECDSA certificate; nginx worker count matches the core allocation |
 
 The runner starts a fresh proxy for each protocol and repeat, samples idle
-process RSS, runs a one-second warm-up, then tests the rates in ascending order.
+container memory, runs a one-second warm-up, then tests the rates in ascending order.
 Memory can carry over between rates within one repeat. The client creates new
 connections for each rate. A protocol and response body check runs before the
 load generator for each protocol.
 
-CPU comes from Linux process user and system time and is expressed in average
-cores (1.0 = one fully occupied core). Peak RSS is the largest `/proc` sample
-at each rate, sampled about every 120 ms; the charts use the median of those
-peaks. These measurements exclude the origin and client. The downloaded data
-also includes their CPU use, process idle and median RSS, status counts, and
-client errors for each run.
+CPU comes from `cpu.stat` and is expressed in average cores (1.0 = one
+fully occupied core). Memory is the container working set estimate
+(`memory.current - inactive_file`), sampled about every 120 ms. The charts
+use the median of peak samples. Both metrics cover all proxy processes,
+including nginx workers, and exclude the origin, client and Docker daemon.
+The download also includes origin and client CPU, idle and median working
+set, status counts and client errors. These memory values are not comparable
+with the per-process RSS in the earlier three-proxy run.
 
 At overload, the load generator has a fixed connection budget and can fall
 behind its schedule. Requests that it never starts do not appear as HTTP
@@ -85,13 +82,9 @@ loopback runs characterize this workload and CPU allocation; they do not
 measure long-term production traffic, provider overhead or remote network
 behavior.
 
-All recorded HTTP responses were `200`. The client recorded 3,284 deadline
-cancellations and 75 HTTP/3 connection-close errors across the 120 runs.
-Those counts do not include requests it never started.
-
 ## Reproduce and inspect
 
-On Linux, install Docker, Python 3, `taskset`, OpenSSL, and curl with HTTP/2
+On Linux with cgroup v2, install Docker, Python 3, `taskset`, OpenSSL and curl with HTTP/2
 and HTTP/3. Build `oha` with its `http3` feature so all protocols use the same
 generator:
 
@@ -101,7 +94,9 @@ cargo build --locked --release -p qora-backend
 docker build --build-arg GIT_REVISION="$(git rev-parse HEAD)" -t qora:benchmark .
 docker pull traefik:v3.8.0
 docker pull traefik:v1.7.30
-python3 bench/traefik.py bench/results/traefik-repro --seconds 3
+docker pull nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+python3 bench/traefik.py bench/results/proxy-repro --seconds 2 \
+  --nginx-image nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 ```
 
 Choose non-overlapping CPU sets with `--proxy-cpus`, `--origin-cpus` and
@@ -109,6 +104,10 @@ Choose non-overlapping CPU sets with `--proxy-cpus`, `--origin-cpus` and
 oha JSON file per sample and a `samples.json` report. Image IDs and remote
 digests are in that report.
 
+<a href={`${import.meta.env.BASE_URL}benchmarks/proxy-2026-11-30.json`} download>
+  Download the comparison, core scaling and route lookup data (JSON)
+</a>
+
 <a href={`${import.meta.env.BASE_URL}benchmarks/traefik-2026-11-30.json`} download>
-  Download the measured samples and run metadata (JSON)
+  Download the earlier three-proxy experiment (JSON, includes process RSS)
 </a>

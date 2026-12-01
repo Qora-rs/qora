@@ -23,7 +23,7 @@ export default defineConfig({
       sidebar: [
         { label: 'Start here', items: ['start/quickstart', 'start/deploy', 'start/migrate'] },
         { label: 'Configure', items: ['configure/reference', 'configure/routing', 'configure/docker', 'configure/label-recipes', 'configure/access', 'configure/tls'] },
-        { label: 'Operate', items: ['operate/observability', 'operate/runbook', 'operate/benchmarks', 'operate/traefik-benchmark', 'operate/release'] },
+        { label: 'Operate', items: ['operate/observability', 'operate/runbook', 'operate/benchmarks', 'operate/traefik-benchmark', 'operate/scaling-benchmark', 'operate/release'] },
       ],
     }),
   ],

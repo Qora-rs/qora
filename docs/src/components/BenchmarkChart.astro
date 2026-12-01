@@ -8,9 +8,10 @@ interface Props {
   unit: string;
   xAxis: string;
   logarithmic?: boolean;
+  bars?: boolean;
 }
 
-const { title, description, columns, series, ticks, unit, xAxis, logarithmic } = Astro.props;
+const { title, description, columns, series, ticks, unit, xAxis, logarithmic, bars } = Astro.props;
 const left = 52;
 const right = 568;
 const top = 14;
@@ -18,8 +19,13 @@ const bottom = 180;
 const scale = (value: number) => logarithmic ? Math.log10(Math.max(value, ticks[0])) : value;
 const minimum = scale(ticks[0]);
 const maximum = scale(ticks[ticks.length - 1]);
-const x = (index: number) => left + index * (right - left) / (columns.length - 1);
+const groupWidth = (right - left) / columns.length;
+const barWidth = groupWidth * 0.76 / series.length;
+const x = (index: number) => bars
+  ? left + (index + 0.5) * groupWidth
+  : left + index * (right - left) / (columns.length - 1);
 const y = (value: number) => bottom - (bottom - top) * (scale(value) - minimum) / (maximum - minimum);
+const number = (value: number) => Number(value.toPrecision(4)).toLocaleString('en-US', { maximumFractionDigits: 4 });
 ---
 
 <figure class="bench-chart">
@@ -31,26 +37,41 @@ const y = (value: number) => bottom - (bottom - top) * (scale(value) - minimum) 
     {ticks.map((tick) => (
       <g class="guide">
         <line x1={left} x2={right} y1={y(tick)} y2={y(tick)} />
-        <text x={left - 8} y={y(tick)} dy=".35em" text-anchor="end">{tick}{unit}</text>
+        <text x={left - 8} y={y(tick)} dy=".35em" text-anchor="end">{number(tick)}{unit}</text>
       </g>
     ))}
     {columns.map((label, index) => (
       <text x={x(index)} y={bottom + 20} text-anchor="middle">{label}</text>
     ))}
     <text class="axis-label" x={(left + right) / 2} y={bottom + 43} text-anchor="middle">{xAxis}</text>
-    {series.map(({ style, values }) => (
+    {series.map(({ label, style, values }, seriesIndex) => (
       <g class:list={['data', style]}>
-        {values.map((value, index) => {
+        {bars ? values.map((value, index) => {
+          if (value === null) return null;
+          const center = x(index) + (seriesIndex - (series.length - 1) / 2) * barWidth;
+          return (
+            <g>
+              <title>{`${label} · ${columns[index]}: ${number(value)}${unit}`}</title>
+              <rect class="bar" x={center - barWidth * 0.43} y={y(value)} width={barWidth * 0.86} height={bottom - y(value)} rx="2" />
+              <text class="bar-label" x={center} y={y(value) - 6} text-anchor="middle">{value.toFixed(1)}</text>
+            </g>
+          );
+        }) : values.map((value, index) => {
           const next = values[index + 1];
           return value !== null && next != null &&
             <line x1={x(index)} y1={y(value)} x2={x(index + 1)} y2={y(next)} />;
         })}
-        {style !== 'target' && values.map((value, index) => value !== null && (
-          style === 'modern'
+        {!bars && style !== 'target' && values.map((value, index) => value !== null && (
+          <g>
+            <title>{`${label} · ${columns[index]}: ${number(value)}${unit}`}</title>
+            {style === 'modern'
             ? <rect x={x(index) - 3.5} y={y(value) - 3.5} width="7" height="7" rx="1" />
             : style === 'legacy'
               ? <path d={`M${x(index)},${y(value) - 5} l4.6,8 h-9.2 z`} />
-              : <circle cx={x(index)} cy={y(value)} r="4" />
+              : style === 'nginx'
+                ? <path d={`M${x(index)},${y(value) - 5} l5,5 -5,5 -5,-5 z`} />
+                : <circle cx={x(index)} cy={y(value)} r="4" />}
+          </g>
         ))}
       </g>
     ))}
@@ -67,6 +88,7 @@ const y = (value: number) => bottom - (bottom - top) * (scale(value) - minimum) 
     --qora: #67dbbb;
     --modern: #9bbdff;
     --legacy: #f4b77f;
+    --nginx: #ef9ecb;
     --target: var(--sl-color-gray-3);
     display: grid;
     gap: 0.65rem;
@@ -79,6 +101,7 @@ const y = (value: number) => bottom - (bottom - top) * (scale(value) - minimum) 
     --qora: #146f59;
     --modern: #375eac;
     --legacy: #9a4f16;
+    --nginx: #a43273;
   }
   figcaption strong, figcaption span { display: block; }
   figcaption strong { color: var(--sl-color-white); }
@@ -90,11 +113,13 @@ const y = (value: number) => bottom - (bottom - top) * (scale(value) - minimum) 
   .data { color: var(--qora); }
   .modern { color: var(--modern); }
   .legacy { color: var(--legacy); }
+  .nginx { color: var(--nginx); }
   .target { color: var(--target); }
   .data line { stroke: currentColor; stroke-width: 2.5; }
   .data :is(circle, rect, path) { fill: currentColor; }
   .modern line { stroke-dasharray: 8 4; }
   .legacy line { stroke-dasharray: 2 5; stroke-linecap: round; }
+  .nginx line { stroke-dasharray: 10 3 2 3; }
   .target line { stroke-width: 1.5; stroke-dasharray: 4 5; }
   .bench-legend {
     display: flex;
@@ -114,5 +139,13 @@ const y = (value: number) => bottom - (bottom - top) * (scale(value) - minimum) 
   .swatch { color: var(--qora); width: 1rem; border-block-start: 2px solid currentColor; }
   .swatch.modern { color: var(--modern); border-block-start-style: dashed; }
   .swatch.legacy { color: var(--legacy); border-block-start-style: dotted; }
+  .swatch.nginx { color: var(--nginx); border-block-start-style: double; }
   .swatch.target { color: var(--target); border-block-start-style: dashed; }
+  .bar { opacity: 0.9; }
+  .bar-label { font-size: 11px; fill: var(--sl-color-white); }
+  @media (max-width: 38rem) {
+    text { font-size: 17px; }
+    .axis-label { font-size: 15px; }
+    .bar-label { display: none; }
+  }
 </style>

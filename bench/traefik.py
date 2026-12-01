@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Qora and Traefik against the same local origin at fixed offered rates."""
+"""Compare Qora, nginx and Traefik against the same local origin at fixed offered rates."""
 
 import argparse
 from contextlib import contextmanager
@@ -127,6 +127,40 @@ backend = "origin"
   [frontends.local.routes.host]
   rule = "Host:localhost"
 """)
+    (tmp / "nginx.conf").write_text(f"""worker_processes {workers};
+error_log /dev/stderr error;
+pid /tmp/qora-bench-nginx.pid;
+events {{ worker_connections 4096; }}
+http {{
+    access_log off;
+    gzip off;
+    upstream origin {{
+        server {origin.removeprefix("http://")};
+        keepalive 256;
+        keepalive_requests 100000;
+    }}
+    server {{
+        listen 127.0.0.1:{http};
+        listen 127.0.0.1:{https} ssl;
+        listen 127.0.0.1:{https} quic reuseport;
+        server_name localhost;
+        http2 on;
+        ssl_protocols TLSv1.3;
+        ssl_certificate /bench/cert.pem;
+        ssl_certificate_key /bench/key.pem;
+        location / {{
+            proxy_pass http://origin;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-Host $http_host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_buffering off;
+        }}
+    }}
+}}
+""")
 
 
 @contextmanager
@@ -174,12 +208,23 @@ def cpu_seconds(pid):
     return (int(fields[11]) + int(fields[12])) / CLOCK_TICKS
 
 
-def rss_mib(pid):
-    return next(
-        int(line.split()[1]) / 1024
-        for line in Path(f"/proc/{pid}/status").read_text().splitlines()
-        if line.startswith("VmRSS:")
-    )
+def container_cgroup(pid):
+    for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
+        if line.startswith("0::/"):
+            path = Path("/sys/fs/cgroup") / line[4:]
+            if (path / "memory.stat").is_file() and (path / "cpu.stat").is_file():
+                return path
+    raise RuntimeError("Docker must expose the proxy's CPU and memory stats in cgroup v2")
+
+
+def stat_value(path, key):
+    return next(int(line.split()[1]) for line in path.read_text().splitlines() if line.startswith(key + " "))
+
+
+def memory_mib(cgroup):
+    current = int((cgroup / "memory.current").read_text())
+    inactive = stat_value(cgroup / "memory.stat", "inactive_file")
+    return max(0, current - inactive) / 1024**2
 
 
 def client_cpu():
@@ -199,11 +244,11 @@ def load_command(args, protocol, url, rate, duration):
     ]
 
 
-def measure(args, url, protocol, rate, proxy_pid, origin_pid, output):
-    before_proxy = cpu_seconds(proxy_pid)
+def measure(args, url, protocol, rate, cgroup, origin_pid, output):
+    before_proxy = stat_value(cgroup / "cpu.stat", "usage_usec")
     before_origin = cpu_seconds(origin_pid)
     before_client = client_cpu()
-    rss = [rss_mib(proxy_pid)]
+    memory = [memory_mib(cgroup)]
     start = time.monotonic()
     with output.open("w") as raw:
         runner = subprocess.Popen(load_command(args, protocol, url, rate, args.seconds), stdout=raw)
@@ -211,7 +256,7 @@ def measure(args, url, protocol, rate, proxy_pid, origin_pid, output):
             while runner.poll() is None:
                 if time.monotonic() - start > args.seconds + 20:
                     raise TimeoutError(f"Load client did not finish {output.name}")
-                rss.append(rss_mib(proxy_pid))
+                memory.append(memory_mib(cgroup))
                 time.sleep(0.12)
             if runner.returncode:
                 raise RuntimeError(f"Load client failed for {output.name}: {runner.returncode}")
@@ -220,7 +265,7 @@ def measure(args, url, protocol, rate, proxy_pid, origin_pid, output):
                 runner.kill()
                 runner.wait()
     elapsed = time.monotonic() - start
-    proxy_cpu = cpu_seconds(proxy_pid) - before_proxy
+    proxy_cpu = (stat_value(cgroup / "cpu.stat", "usage_usec") - before_proxy) / 1_000_000
     origin_cpu = cpu_seconds(origin_pid) - before_origin
     generator_cpu = client_cpu() - before_client
     result = json.loads(output.read_text())
@@ -247,8 +292,8 @@ def measure(args, url, protocol, rate, proxy_pid, origin_pid, output):
         "origin_cores": round(origin_cpu / elapsed, 4),
         "client_cores": round(generator_cpu / elapsed, 4),
         "cpu_us_per_ok": round(proxy_cpu * 1_000_000 / ok, 2) if ok else None,
-        "rss_median_mib": round(median(rss), 2),
-        "rss_peak_mib": round(max(rss), 2),
+        "memory_median_mib": round(median(memory), 2),
+        "memory_peak_mib": round(max(memory), 2),
     }
 
 
@@ -262,9 +307,11 @@ def run(args):
     origin = f"http://127.0.0.1:{origin_port}"
     targets = {
         "qora": (args.qora_image, ("--config", "/bench/qora.json"), {"h1", "h2", "h3"}),
+        "nginx": (args.nginx_image, ("nginx", "-g", "daemon off;", "-c", "/bench/nginx.conf"), {"h1", "h2", "h3"}),
         "traefik3": (args.traefik_image, ("--configFile=/bench/traefik-v3.yml",), {"h1", "h2", "h3"}),
         "traefik1": (args.legacy_image, ("--configFile=/bench/traefik-v1.toml",), {"h1", "h2"}),
     }
+    targets = {name: targets[name] for name in args.targets}
     metadata = {
         "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "host": {
@@ -280,6 +327,8 @@ def run(args):
             for info in json.loads(command("docker", "image", "inspect", image))},
         "rates": args.rates, "seconds": args.seconds, "repetitions": args.repetitions,
         "connections": args.connections, "body_bytes": args.body_bytes,
+        "proxy_cores": len(cpu_set(args.proxy_cpus)),
+        "memory_metric": "cgroup v2 memory.current minus inactive_file",
     }
     runs = []
     args.output.mkdir(parents=True, exist_ok=False)
@@ -304,7 +353,8 @@ def run(args):
                         with proxy(image, options, tmp, args.proxy_cpus) as pid:
                             wait_ready(f"http://localhost:{http}", args.body_bytes, pid)
                             time.sleep(0.5)
-                            idle_mib = round(rss_mib(pid), 2)
+                            cgroup = container_cgroup(pid)
+                            idle_mib = round(memory_mib(cgroup), 2)
                             scheme, _ = PROTOCOLS[protocol]
                             url = f"{scheme}://localhost:{http if protocol == 'h1' else https}/"
                             probe(url, protocol, args.body_bytes, "1.2" if name == "traefik1" else "1.3")
@@ -312,9 +362,9 @@ def run(args):
                                            stdout=subprocess.DEVNULL, check=True)
                             for rate in args.rates:
                                 path = args.output / f"{name}-{protocol}-{rate}-r{repetition}.json"
-                                sample = measure(args, url, protocol, rate, pid, backend.pid, path)
+                                sample = measure(args, url, protocol, rate, cgroup, backend.pid, path)
                                 runs.append({"target": name, "protocol": protocol, "rate": rate,
-                                             "repetition": repetition, "rss_idle_mib": idle_mib, **sample})
+                                             "repetition": repetition, "memory_idle_mib": idle_mib, **sample})
                                 print(f"{name} {protocol} r{repetition} @ {rate}: "
                                       f"{sample['ok_rps']:.0f} ok/s, {sample['proxy_cores']:.2f} cores",
                                       flush=True)
@@ -329,12 +379,15 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for JSON results and logs")
     parser.add_argument("--backend", type=Path, default=Path("target/release/bench-backend"))
     parser.add_argument("--qora-image", default="qora:benchmark")
+    parser.add_argument("--nginx-image", default="nginx:alpine")
     parser.add_argument("--traefik-image", default="traefik:v3.8.0")
     parser.add_argument("--legacy-image", default="traefik:v1.7.30")
     parser.add_argument("--proxy-cpus", default="0,1")
     parser.add_argument("--origin-cpus", default="2,3")
     parser.add_argument("--client-cpus", default="4-7")
     parser.add_argument("--protocols", nargs="+", choices=PROTOCOLS, default=list(PROTOCOLS))
+    target_names = ("qora", "nginx", "traefik3", "traefik1")
+    parser.add_argument("--targets", nargs="+", choices=target_names, default=list(target_names))
     parser.add_argument("--rates", nargs="+", type=int, default=[2000, 8000, 16000, 32000, 64000])
     parser.add_argument("--seconds", type=int, default=4)
     parser.add_argument("--repetitions", type=int, default=3)

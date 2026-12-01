@@ -1,0 +1,56 @@
+---
+import BenchmarkChart from './BenchmarkChart.astro';
+import { routing } from '../data/proxy-2026-11-30.json';
+import { format, logTicks, median } from '../lib/benchmarks';
+
+interface Props {
+  outcome: 'hit' | 'miss';
+}
+
+const { outcome } = Astro.props;
+const field = outcome === 'hit' ? 'hit_ns' : 'miss_ns';
+const profiles = [
+  { id: 'exact', label: 'Exact path', style: 'qora' },
+  { id: 'prefix', label: 'Path prefix', style: 'modern' },
+  { id: 'conditional', label: 'Conditional GET', style: 'legacy' },
+];
+const counts = [...new Set(routing.samples.map((row) => row.paths))];
+const series = profiles.map(({ id, label, style }) => ({
+  label, style, values: counts.map((paths) => {
+    const sample = routing.samples.find((row) => row.profile === id && row.paths === paths);
+    return sample ? median(sample[field].map((ns) => ns / 1000)) : null;
+  }),
+}));
+const ticks = logTicks(series.flatMap(({ values }) => values));
+---
+
+<BenchmarkChart
+  title={outcome === 'hit' ? 'Lookup when a route matches' : 'Lookup when no route matches'}
+  description="Median of seven batch averages. The vertical scale is logarithmic; smaller is faster."
+  columns={counts.map((count) => format(count, 0))}
+  series={series}
+  ticks={ticks}
+  unit=""
+  xAxis="Configured paths on one host · µs per lookup"
+  logarithmic
+/>
+
+<table>
+  <caption>Microseconds per lookup, excluding network and origin time.</caption>
+  <thead>
+    <tr><th scope="col">Paths</th>{series.map(({ label }) => <th scope="col">{label}</th>)}</tr>
+  </thead>
+  <tbody>
+    {counts.map((paths, index) => (
+      <tr>
+        <th scope="row">{format(paths, 0)}</th>
+        {series.map(({ values }) => <td>{format(values[index], 3)}</td>)}
+      </tr>
+    ))}
+  </tbody>
+</table>
+
+<style>
+  table { font-variant-numeric: tabular-nums; }
+  caption { text-align: start; color: var(--sl-color-gray-2); }
+</style>

@@ -1,6 +1,7 @@
 ---
 import BenchmarkChart from './BenchmarkChart.astro';
-import data from '../data/traefik-2026-11-30.json';
+import { load as data } from '../data/proxy-2026-11-30.json';
+import { format, linearTicks, logTicks, median, targets } from '../lib/benchmarks';
 
 interface Props {
   protocol: 'h1' | 'h2' | 'h3';
@@ -9,16 +10,7 @@ interface Props {
 const { protocol } = Astro.props;
 const sampleRate = 16000;
 const percentiles = ['p10', 'p25', 'p50', 'p75', 'p90', 'p95', 'p99', 'p99.9'] as const;
-const targets = [
-  { id: 'qora', label: 'Qora', style: 'qora' },
-  { id: 'traefik3', label: 'Traefik 3.8', style: 'modern' },
-  { id: 'traefik1', label: 'Traefik 1.7', style: 'legacy' },
-];
 type Sample = typeof data.samples[number];
-const median = (values: (number | null)[]) => {
-  const sorted = values.filter((value) => value !== null).sort((a, b) => a - b);
-  return sorted.length === 0 ? null : (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2;
-};
 const rates = data.method.rates;
 const sets = targets.flatMap((target) => {
   const samples = data.samples.filter((row) => row.protocol === protocol && row.target === target.id);
@@ -28,23 +20,16 @@ const seriesByRate = (field: (row: Sample) => number | null) =>
   sets.map(({ label, style, byRate }) => ({ label, style, values: byRate.map((rows) => median(rows.map(field))) }));
 const offerShortfall = (row: Sample) => Math.max(0, 100 * (1 - row.ok / (row.rate * data.method.seconds)));
 const nonOk = (row: Sample) => 100 * (row.attempted - row.ok) / row.attempted;
-const format = (value: number | null, decimals = 1) =>
-  value === null ? '—' : value.toLocaleString('en-US', { maximumFractionDigits: decimals });
 const rateLabels = rates.map((rate) => `${rate / 1000}k`);
 const rateAxis = 'Offered requests per second · test steps';
-const latencyTicks = [0.01, 0.1, 1, 10, 100, 1000, 10000];
-const rssCeiling = Math.max(40, Math.ceil(Math.max(...sets.flatMap(({ samples }) =>
-  samples.map((row) => row.rss_peak_mib))) / 40) * 40);
-const rssTicks = Array.from({ length: 5 }, (_, index) => rssCeiling * index / 4);
+const latencyTicks = logTicks(data.samples.map((row) => row.latency_ms.p99));
+const memoryTicks = linearTicks(Math.max(...sets.flatMap(({ samples }) =>
+  samples.map((row) => row.memory_peak_mib))), 40);
 const spreadSeries = sets.map(({ label, style, samples }) => ({
   label, style, values: percentiles.map((p) => median(samples.filter((row) => row.rate === sampleRate)
     .map((row) => row.latency_ms[p]))),
 }));
-const spreadValues = spreadSeries.flatMap(({ values }) => values.filter((value) => value !== null && value > 0));
-const spreadMinimum = Math.floor(Math.log10(Math.min(...spreadValues)));
-const spreadMaximum = Math.max(spreadMinimum + 1, Math.ceil(Math.log10(Math.max(...spreadValues))));
-const spreadTicks = Array.from({ length: spreadMaximum - spreadMinimum + 1 },
-  (_, index) => 10 ** (spreadMinimum + index));
+const spreadTicks = logTicks(spreadSeries.flatMap(({ values }) => values));
 ---
 
 <div class="plot-stack">
@@ -70,6 +55,11 @@ const spreadTicks = Array.from({ length: spreadMaximum - spreadMinimum + 1 },
     xAxis="Offered requests per second · latency in ms"
     logarithmic
   />
+</div>
+
+<details class="bench-data">
+<summary>Latency distribution, CPU, memory and shortfall</summary>
+<div class="plot-stack">
   <BenchmarkChart
     title="Latency distribution at 16k req/s"
     description="From the fastest tenth of responses to the slowest tail. Percentiles are shown as equal steps, with latency on a logarithmic scale."
@@ -82,7 +72,7 @@ const spreadTicks = Array.from({ length: spreadMaximum - spreadMinimum + 1 },
   />
   <BenchmarkChart
     title="Proxy CPU consumption"
-    description="Average process CPU, in logical cores. Two cores were available to each proxy."
+    description="Average CPU across the whole container, including workers. Two cores were available to each proxy."
     columns={rateLabels}
     series={seriesByRate((row) => row.proxy_cores)}
     ticks={[0, 0.5, 1, 1.5, 2]}
@@ -90,13 +80,13 @@ const spreadTicks = Array.from({ length: spreadMaximum - spreadMinimum + 1 },
     xAxis={rateAxis}
   />
   <BenchmarkChart
-    title="Peak sampled resident memory"
-    description="Operating-system process RSS. Origin, client and Docker daemon memory are excluded."
+    title="Peak sampled working set"
+    description="Container memory minus inactive file cache. Includes nginx workers; excludes origin, client and Docker daemon."
     columns={rateLabels}
-    series={seriesByRate((row) => row.rss_peak_mib)}
-    ticks={rssTicks}
+    series={seriesByRate((row) => row.memory_peak_mib)}
+    ticks={memoryTicks}
     unit=""
-    xAxis="Offered requests per second · RSS in MiB"
+    xAxis="Offered requests per second · MiB"
   />
   <BenchmarkChart
     title="Planned load that did not finish with HTTP 200"
@@ -108,12 +98,13 @@ const spreadTicks = Array.from({ length: spreadMaximum - spreadMinimum + 1 },
     xAxis={rateAxis}
   />
 </div>
+</details>
 
 <details class="bench-data">
   <summary>Show the values for each proxy and load step</summary>
   <div class="bench-table" tabindex="0" role="region" aria-label={`Benchmark values for ${protocol.toUpperCase()}`}>
     <table>
-      <caption>Median of {data.method.repetitions} runs per step; idle memory is sampled before the warm-up.</caption>
+      <caption>Median of {data.method.repetitions} runs per step; idle working set is sampled before warm-up.</caption>
       <thead>
         <tr>
           <th scope="col">Proxy</th>
@@ -125,8 +116,8 @@ const spreadTicks = Array.from({ length: spreadMaximum - spreadMinimum + 1 },
           <th scope="col">p99.9 (ms)</th>
           <th scope="col">CPU cores</th>
           <th scope="col">CPU µs/OK</th>
-          <th scope="col">Idle RSS (MiB)</th>
-          <th scope="col">Peak RSS (MiB)</th>
+          <th scope="col">Idle MiB</th>
+          <th scope="col">Peak MiB</th>
           <th scope="col">Non-OK among counted</th>
           <th scope="col">Planned shortfall</th>
         </tr>
@@ -144,8 +135,8 @@ const spreadTicks = Array.from({ length: spreadMaximum - spreadMinimum + 1 },
               )}
               <td>{format(median(rows.map((row) => row.proxy_cores)), 2)}</td>
               <td>{format(median(rows.map((row) => row.cpu_us_per_ok)))}</td>
-              <td>{format(median(rows.map((row) => row.rss_idle_mib)))}</td>
-              <td>{format(median(rows.map((row) => row.rss_peak_mib)))}</td>
+              <td>{format(median(rows.map((row) => row.memory_idle_mib)))}</td>
+              <td>{format(median(rows.map((row) => row.memory_peak_mib)))}</td>
               <td>{format(median(rows.map(nonOk)), 2)}%</td>
               <td>{format(median(rows.map(offerShortfall)), 2)}%</td>
             </tr>
@@ -165,6 +156,7 @@ const spreadTicks = Array.from({ length: spreadMaximum - spreadMinimum + 1 },
     padding: 0.7rem 1rem;
   }
   summary { cursor: pointer; font-weight: 600; min-height: 2rem; }
+  details[open] > summary { margin-block-end: 0.65rem; }
   .bench-table { overflow-x: auto; }
   table { white-space: nowrap; font-variant-numeric: tabular-nums; }
   caption { color: var(--sl-color-gray-2); text-align: start; }
