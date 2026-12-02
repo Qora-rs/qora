@@ -19,9 +19,9 @@ then runs 20,000 prebuilt requests per batch, with seven measured batches.
 Hits visit every configured path; misses use unconfigured paths. Timings
 exclude configuration compilation, URI parsing, TLS and network I/O.
 
-With 10,000 paths, median hit cost was **83 ns** for exact paths, **148 ns**
-for prefixes and **22.2 µs** for conditional rules. With one path, those
-costs were **50 ns**, **47 ns** and **21 ns**, respectively.
+With 10,000 paths, median hit cost was **81 ns** for exact paths, **147 ns**
+for prefixes and **96 ns** for conditional rules. With one path, those costs
+were **51 ns**, **46 ns** and **22 ns**, respectively.
 
 <Tabs>
   <TabItem label="Route hits"><BenchmarkRouting outcome="hit" /></TabItem>
@@ -29,9 +29,9 @@ costs were **50 ns**, **47 ns** and **21 ns**, respectively.
 </Tabs>
 
 Exact and prefix routes use the ordinary host/path indexes. The conditional
-case adds `methods: [GET]` to each exact path, putting all of them on the
-ordered conditional search path. It is a deliberately dense conditional
-table, rather than a mix of indexed and conditional routes.
+case adds `methods: [GET]` to each exact path, so all 10,000 routes carry a
+rule. Conditional rules are indexed by host, path and priority. Rules with
+negative priority are resolved after ordinary routes.
 
 ## Throughput by core count
 
@@ -41,11 +41,12 @@ and the load generator on cores 5–7. Each test step offered 96,000 req/s for
 two seconds with 96 connections, repeated three times. The speedup table
 uses each implementation's own one-core result.
 
-For Qora, moving from one to four cores increased HTTP/1.1 throughput from
-**21.7k to 42.7k** OK/s and HTTP/3 throughput from **24.9k to 63.3k**.
-HTTP/2 increased from **19.4k** on one core to **30.8k** on two. The four-core
-median was **29.1k**, with overlapping two- and four-core ranges, so this run
-does not show a gain beyond two cores for that protocol.
+Moving from one to four cores raised Qora throughput from **29.6k to 86.2k**
+OK/s on HTTP/1.1 (2.9×), **26.4k to 69.8k** on HTTP/2 (2.6×), and **31.6k to
+82.7k** on HTTP/3 (2.6×). On four cores, nginx served **95.5k**, **55.8k** and
+**67.4k** OK/s, respectively. On two cores nginx led HTTP/1.1 with **91.3k**
+vs. Qora's **51.2k** OK/s. At four cores, HTTP/1.1 cost **25.6 µs** of CPU
+per successful response on nginx and **36.8 µs** on Qora.
 
 <Tabs>
   <TabItem label="HTTP/1.1"><BenchmarkCpu protocol="h1" /></TabItem>
@@ -74,6 +75,6 @@ for cpus in 0 0,1 0-3; do
 done
 ```
 
-<a href={`${import.meta.env.BASE_URL}benchmarks/proxy-2026-11-30.json`} download>
+<a href={`${import.meta.env.BASE_URL}benchmarks/proxy-2026-12-01.json`} download>
   Download route lookup and CPU measurements (JSON)
 </a>

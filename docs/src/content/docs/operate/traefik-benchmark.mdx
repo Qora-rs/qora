@@ -7,22 +7,50 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 import BenchmarkResults from '../../../components/BenchmarkResults.astro';
 import BenchmarkOverview from '../../../components/BenchmarkOverview.astro';
 
-Qora 0.1.0, nginx 1.31.10, Traefik 3.8.0 and Traefik 1.7.30 served the same
-128-byte response through an HTTP/1.1 origin. Each proxy had two physical
-cores. All four ran in the same experiment as offered load rose from 2,000
-to 64,000 requests per second.
+Qora 0.1.0 (`d6dffee`), nginx 1.31.10, Traefik 3.8.0 and Traefik 1.7.30
+served the same 128-byte response through an HTTP/1.1 origin. Each proxy had
+two physical cores. All four ran in the same experiment as offered load rose
+from 2,000 to 64,000 requests per second.
 
 ## One chart, same load
 
 <BenchmarkOverview />
 
-At this step, nginx led HTTP/1.1 (**63.6k** vs. Qora's **35.9k** OK/s) and
-HTTP/3 (**37.9k** vs. **33.8k**). Qora led HTTP/2 (**32.1k** vs. nginx's
-**29.1k**). On HTTP/3 nginx also used a smaller peak working set, **22.4 MiB**
-vs. **43.6 MiB**. These rankings describe this offered rate and CPU budget.
+At 64,000 offered req/s, nginx led HTTP/1.1 (**63.7k** vs. Qora's **43.9k**
+OK/s). Qora led HTTP/2 (**36.7k** vs. **28.2k**) and HTTP/3 (**41.5k** vs.
+**39.2k**). The HTTP/3 peak working set was **46.4 MiB** for Qora and
+**18.2 MiB** for nginx. nginx handled nearly all offered HTTP/1.1 requests at
+this step; the [core sweep](../scaling-benchmark/#throughput-by-core-count)
+offers 96,000 req/s.
 
 See [Route and CPU scaling](../scaling-benchmark/) for the 1-, 2- and 4-core
 comparison and the isolated test with up to 10,000 paths.
+
+## Earlier CPU and memory experiments
+
+The original Qora release container used musl's allocator for Rust objects.
+In `perf record -e cycles:u` profiles under saturation, allocator symbols
+and libc's lock/unlock functions together accounted for 24% of the sample
+weight on two-core HTTP/1.1 and 17% on four-core HTTP/2. nginx allocates many
+request objects from its request pool. Its
+[upstream keepalive cache](https://github.com/nginx/nginx/blob/release-1.31.10/src/http/modules/ngx_http_upstream_keepalive_module.c)
+also keeps idle sockets and their event handlers local to each worker.
+
+Switching only the global allocator to mimalloc moved Qora's four-core
+HTTP/2 median from 39.5k to 66.3k OK/s and HTTP/3 from 62.7k to 78.1k. At two
+cores, HTTP/1.1 went from 35.9k to 45.8k. Those runs used three four-second
+repeats. The tradeoff is memory: the same comparison raised the peak working
+set from 14.2 to 52.6 MiB on four-core HTTP/2 and from 8.1 to 31.1 MiB on
+two-core HTTP/1.1, because mimalloc keeps freed pages in per-thread arenas.
+The proxy also hands the final HTTP/1 upstream body buffer to the downstream
+side without copying and skips the transport read buffer on plain HTTP, where
+the parser already buffers.
+
+Two other ideas did not survive measurement. A sharded keepalive cache for
+plain HTTP/1 upstream sockets lowered four-core HTTP/2 from 64.5k to 58.0k
+OK/s, and disabling Tokio work stealing raised two-core HTTP/1.1 slightly but
+lowered HTTP/2, so both were dropped. The per-experiment medians are in the
+downloadable dataset under `experiments`.
 
 ## Results by protocol
 
@@ -51,7 +79,7 @@ requests and describes successful responses only.
 | Setting | Value |
 | --- | --- |
 | Host | AMD Ryzen 7 5700X, Linux `7.3.6-arch1-1`, x86-64 |
-| Proxy builds | Qora `f02c451` in the release container; official nginx 1.31.10 (Alpine), `traefik:v3.8.0` and `traefik:v1.7.30` images |
+| Proxy builds | Qora `d6dffee` in the musl release container, built with Rust 1.98.1; official nginx 1.31.10 (Alpine), `traefik:v3.8.0` and `traefik:v1.7.30` images |
 | CPU affinity | Proxy `0,1`, origin `2,3`, generator `4–7`; separate physical cores for the three roles |
 | Network and request | Linux loopback with Docker host networking, HTTP `GET /`, 128-byte body |
 | Generator | `oha` 1.16.0 with HTTP/3 support, 64 connections, one in-flight request per connection, 2-second request timeout |
@@ -91,7 +119,8 @@ generator:
 ```sh
 cargo install oha --version 1.16.0 --locked --features http3
 cargo build --locked --release -p qora-backend
-docker build --build-arg GIT_REVISION="$(git rev-parse HEAD)" -t qora:benchmark .
+sed 's/^FROM rust:1-alpine AS builder$/FROM rust:1.98.1-alpine AS builder/' Dockerfile |
+  docker build -f - --build-arg GIT_REVISION="$(git rev-parse HEAD)" -t qora:benchmark .
 docker pull traefik:v3.8.0
 docker pull traefik:v1.7.30
 docker pull nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
@@ -104,7 +133,12 @@ Choose non-overlapping CPU sets with `--proxy-cpus`, `--origin-cpus` and
 oha JSON file per sample and a `samples.json` report. Image IDs and remote
 digests are in that report.
 
-<a href={`${import.meta.env.BASE_URL}benchmarks/proxy-2026-11-30.json`} download>
+The benchmark used `rust:1.98.1-alpine` in the builder stage. The image
+digest and public source revision are recorded in the dataset. To compare two
+Qora builds in the same experiment, pass `--qora-baseline-image` and add
+`qora-baseline` to `--targets`; the runner then interleaves both builds.
+
+<a href={`${import.meta.env.BASE_URL}benchmarks/proxy-2026-12-01.json`} download>
   Download the comparison, core scaling and route lookup data (JSON)
 </a>
 
