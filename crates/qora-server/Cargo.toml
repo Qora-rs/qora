@@ -37,6 +37,7 @@ instant-acme = { workspace = true, optional = true }
 x509-parser = { version = "0.18", optional = true }
 log.workspace = true
 mimalloc = { version = "0.1.52", default-features = false }
+
 pingora.workspace = true
 quinn.workspace = true
 rcgen.workspace = true
@@ -49,3 +50,6 @@ serde_yaml_ng.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.31", features = ["process"] }

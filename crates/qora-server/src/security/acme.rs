@@ -124,7 +124,7 @@ impl Acme {
         if self.store.snapshot().has_provided(host) {
             return false;
         }
-        let Ok(Some(key)) = crate::certs::load_issued(&self.cfg.state_dir, host) else {
+        let Ok(Some(key)) = crate::security::certs::load_issued(&self.cfg.state_dir, host) else {
             return true;
         };
         let Ok((_, cert)) = x509_parser::parse_x509_certificate(key.cert[0].as_ref()) else {
@@ -235,7 +235,7 @@ impl Acme {
             .await
             .map_err(|err| format!("certificate download: {err}"))?;
 
-        let path = crate::certs::issued_bundle(&self.cfg.state_dir, host);
+        let path = crate::security::certs::issued_bundle(&self.cfg.state_dir, host);
         std::fs::create_dir_all(&self.cfg.state_dir)
             .map_err(|err| format!("create state dir: {err}"))?;
         let key = qora_core::cert::load_certified_key(cert_pem.as_bytes(), key_pem.as_bytes())

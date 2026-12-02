@@ -14,9 +14,9 @@ use qora_core::route::{compile, CompileOptions};
 use log::{info, warn};
 use tokio::sync::mpsc;
 
-use crate::config_loader;
-use crate::docker::{DockerClient, DockerRoutes};
-use crate::shared::SharedState;
+use crate::discovery::config_loader;
+use crate::discovery::docker::{DockerClient, DockerRoutes};
+use crate::app::shared::SharedState;
 
 pub struct Reloader {
     state: Arc<SharedState>,
@@ -314,7 +314,7 @@ impl Reloader {
             warn!("route skipped: {error}");
         }
         let hosts = result.hosts.clone();
-        crate::health::inherit(&self.state.router(), &result.router);
+        crate::app::health::inherit(&self.state.router(), &result.router);
         self.state.router.store(Arc::new(result.router));
         self.state
             .metrics
@@ -334,7 +334,7 @@ impl Reloader {
             let store = self.state.certs.clone();
             let hosts_for_certs = hosts.clone();
             match tokio::task::spawn_blocking(move || {
-                crate::certs::refresh_store(&store, &tls, &hosts_for_certs)
+                crate::security::certs::refresh_store(&store, &tls, &hosts_for_certs)
             })
             .await
             {

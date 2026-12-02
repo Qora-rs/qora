@@ -59,7 +59,7 @@ pub async fn handle(
 
     let method = route.compression.as_ref().map(|_| request.method().clone());
     let mut compression = route.compression.as_ref().and_then(|policy| {
-        crate::compression::build_ctx(
+        crate::policy::compression::build_ctx(
             policy,
             request.headers().get(header::ACCEPT_ENCODING),
             method.as_ref()?,
@@ -67,12 +67,12 @@ pub async fn handle(
     });
 
     let cacheable = route.access.is_none()
-        && crate::browser_cache::request_cacheable(request.method(), request.headers());
+        && crate::policy::browser_cache::request_cacheable(request.method(), request.headers());
     let (mut parts, ()) = request.into_parts();
     let origin = parts.headers.get(header::ORIGIN).cloned();
 
     if let Some(policy) = &route.access {
-        let auth = match crate::access::authorize(
+        let auth = match crate::policy::access::authorize(
             policy,
             peer.ip(),
             &parts.method,
@@ -147,7 +147,7 @@ pub async fn handle(
         }
     }
     if let Some((target, prefix, replaced)) =
-        crate::request_policy::rewritten_target(&route, &parts.uri)
+        crate::policy::request_policy::rewritten_target(&route, &parts.uri)
     {
         parts.uri = target
             .parse()
@@ -187,7 +187,7 @@ pub async fn handle(
         hit.circuit = Some(request);
     }
     let preferred = if route.sticky_cookie.is_some() {
-        crate::request_policy::sticky_id(&route, &parts.headers)
+        crate::policy::request_policy::sticky_id(&route, &parts.headers)
             .and_then(|id| route.upstream.sticky_endpoint(id))
     } else {
         None
@@ -202,7 +202,7 @@ pub async fn handle(
         )
         .await;
     };
-    let mut sticky_cookie = crate::request_policy::sticky_response(&route, index, &parts.headers);
+    let mut sticky_cookie = crate::policy::request_policy::sticky_response(&route, index, &parts.headers);
     if !route.pass_host_header {
         parts
             .headers
@@ -281,7 +281,7 @@ pub async fn handle(
                     );
                 }
                 let cookie =
-                    crate::request_policy::sticky_response(&route, retry_index, request.headers());
+                    crate::policy::request_policy::sticky_response(&route, retry_index, request.headers());
                 Ok::<_, anyhow::Error>((retry_index, request, cookie))
             })
             .transpose()?
@@ -379,18 +379,18 @@ pub async fn handle(
     }
 
     if let (true, Some(cache_control)) = (cacheable, &shared.state.browser_cache) {
-        crate::browser_cache::apply(parts.status, &mut parts.headers, cache_control);
+        crate::policy::browser_cache::apply(parts.status, &mut parts.headers, cache_control);
     }
 
     if let (Some(policy), Some(ctx)) = (&route.compression, compression.as_mut()) {
-        if crate::compression::response_eligible(
+        if crate::policy::compression::response_eligible(
             policy,
             method.as_ref().expect("compression method"),
             parts.status,
             &parts.headers,
         ) {
             let mut header =
-                crate::compression::pingora_response_header(parts.status, &parts.headers)?;
+                crate::policy::compression::pingora_response_header(parts.status, &parts.headers)?;
             ctx.response_header_filter(&mut header, false);
             if ctx.is_enabled() {
                 let header_parts: http::response::Parts = header.into();
@@ -540,22 +540,13 @@ fn request_body(recv: H3Recv) -> http_body_util::combinators::UnsyncBoxBody<Byte
 
 fn add_forwarded(parts: &mut http::request::Parts, peer: std::net::SocketAddr, trusted: bool) {
     let ip = peer.ip();
-    if !trusted && crate::request_policy::has_incoming_forwarding(&parts.headers) {
-        for name in crate::request_policy::INCOMING_FORWARDING {
+    if !trusted && crate::policy::request_policy::has_incoming_forwarding(&parts.headers) {
+        for name in crate::policy::request_policy::INCOMING_FORWARDING {
             parts.headers.remove(name);
         }
     }
-    let value = match parts
-        .headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-    {
-        Some(existing) if !existing.is_empty() => format!("{existing}, {ip}"),
-        _ => ip.to_string(),
-    };
-    if let Ok(value) = HeaderValue::from_str(&value) {
-        parts.headers.insert("x-forwarded-for", value);
-    }
+    let value = crate::policy::request_policy::forwarded_for(&parts.headers, ip);
+    parts.headers.insert("x-forwarded-for", value);
     parts
         .headers
         .insert("x-forwarded-proto", HeaderValue::from_static("https"));

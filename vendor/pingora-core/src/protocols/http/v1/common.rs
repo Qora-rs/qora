@@ -18,6 +18,7 @@ use http::{header, HeaderValue};
 use log::{debug, warn};
 use pingora_error::{Error, ErrorType::*, Result};
 use pingora_http::{HMap, RequestHeader, ResponseHeader};
+use smallvec::SmallVec;
 use std::str;
 use std::time::Duration;
 
@@ -40,6 +41,16 @@ pub(super) enum HeaderParseState {
     Complete(usize),
     Partial,
     Invalid(httparse::Error),
+}
+
+impl From<httparse::Result<usize>> for HeaderParseState {
+    fn from(result: httparse::Result<usize>) -> Self {
+        match result {
+            Ok(httparse::Status::Complete(size)) => Self::Complete(size),
+            Ok(httparse::Status::Partial) => Self::Partial,
+            Err(error) => Self::Invalid(error),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,24 +279,19 @@ pub(super) fn is_buf_keepalive(header_value: Option<&HeaderValue>) -> Option<boo
 }
 
 #[inline]
-pub(super) fn populate_headers(
-    base: usize,
-    header_ref: &mut Vec<KVRef>,
-    headers: &[httparse::Header],
-) -> usize {
-    let mut used_header_index = 0;
+pub(super) fn header_offsets(base: usize, headers: &[httparse::Header]) -> SmallVec<[KVRef; 8]> {
+    let mut offsets = SmallVec::with_capacity(headers.len());
     for header in headers.iter() {
         if !header.name.is_empty() {
-            header_ref.push(KVRef::new(
+            offsets.push(KVRef::new(
                 header.name.as_ptr() as usize - base,
                 header.name.len(),
                 header.value.as_ptr() as usize - base,
                 header.value.len(),
             ));
-            used_header_index += 1;
         }
     }
-    used_header_index
+    offsets
 }
 
 /// Parse a `Content-Length` field value as an ASCII digit string, matching

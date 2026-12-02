@@ -4,12 +4,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::{stream, StreamExt};
-use qora_core::route::{CompiledRoute, Endpoint, Router};
 use http::{Request, Uri};
 use http_body_util::{BodyExt, Empty};
+use qora_core::route::{CompiledRoute, Endpoint, Router};
 
+use crate::app::shared::SharedState;
 use crate::h3_proxy::H3Shared;
-use crate::shared::SharedState;
 
 pub fn inherit(previous: &Router, next: &Router) {
     for route in &next.health_routes {

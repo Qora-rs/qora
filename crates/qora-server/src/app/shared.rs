@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use arc_swap::ArcSwap;
+use http::HeaderValue;
 use qora_core::cert::CertStore;
 use qora_core::config::FileConfig;
 use qora_core::route::Router;
-use http::HeaderValue;
 
 /// State shared by Pingora workers, the QUIC runtime and the reload loop.
 pub struct SharedState {

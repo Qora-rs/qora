@@ -32,7 +32,7 @@ pub fn validate_pem(config: &FileConfig) -> Vec<String> {
             ));
         }
     }
-    if let Err(err) = crate::tls::client_verifier(&config.tls) {
+    if let Err(err) = crate::security::tls::client_verifier(&config.tls) {
         errors.push(format!("client CA: {err:#}"));
     }
     let acme = &config.tls.acme;

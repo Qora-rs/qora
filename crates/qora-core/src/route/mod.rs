@@ -5,6 +5,7 @@ mod access;
 mod circuit;
 mod compiler;
 mod digest_auth;
+mod in_flight;
 mod path;
 mod router;
 mod rules;
@@ -14,10 +15,10 @@ pub use access::{Access, ForwardAuth};
 pub use circuit::{CircuitBreaker, CircuitRequest};
 pub use compiler::{compile, CompileOptions, CompileResult};
 pub use digest_auth::DigestAccess;
+pub use in_flight::{InFlight, InFlightGuard};
 pub use router::{CompiledRoute, HostRoutes, Router};
 pub use rules::{EntryPoint, Rewrite};
 pub use upstream::{Endpoint, Upstream, UpstreamTls};
-pub use upstream::{InFlight, InFlightGuard};
 
 /// Remove the port from a `Host` header value. Handles bracketed IPv6.
 #[inline]

@@ -1,154 +1,12 @@
-//! Minimal Docker API client and label-to-route mapping.
-//!
-//! Deliberately dependency-free: a blocking unix-socket HTTP/1.1 request is
-//! issued from `spawn_blocking` during a reload (every 2 s by default), never
-//! on a request path. This keeps the binary small and avoids pulling a full
-//! async Docker SDK into the proxy.
-
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::time::Duration;
 
-use qora_core::config::{
-    parse_bool, DockerConfig, HostList, MatchKind, MiddlewareSpec, RouteSpec,
-};
-use serde::Deserialize;
+use qora_core::config::{parse_bool, DockerConfig, HostList, MatchKind, MiddlewareSpec, RouteSpec};
 
-#[derive(Debug, thiserror::Error)]
-pub enum DockerError {
-    #[error("io error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("invalid http response from docker: {0}")]
-    Http(String),
-    #[error("docker returned status {status}: {body}")]
-    Status { status: u16, body: String },
-    #[error("invalid docker json: {0}")]
-    Json(#[from] serde_json::Error),
-}
+use super::container::Container;
+use super::DockerRoutes;
 
-#[derive(Clone)]
-pub struct DockerClient {
-    socket: PathBuf,
-    api_version: Option<String>,
-}
-
-pub struct DockerRoutes {
-    pub routes: Vec<RouteSpec>,
-    pub errors: Vec<String>,
-    pub containers: usize,
-}
-
-impl DockerClient {
-    pub fn new(cfg: &DockerConfig) -> Self {
-        Self {
-            socket: cfg.socket.clone(),
-            api_version: cfg.api_version.clone(),
-        }
-    }
-
-    /// List running containers and derive routes from labels.
-    pub fn list_routes(&self, cfg: &DockerConfig) -> Result<DockerRoutes, DockerError> {
-        if cfg.swarm_mode {
-            return self.list_swarm_routes(cfg);
-        }
-        let body = self.get("/containers/json")?;
-        let containers: Vec<Container> = serde_json::from_slice(&body)?;
-        Ok(collect_routes(&containers, cfg))
-    }
-
-    fn list_swarm_routes(&self, cfg: &DockerConfig) -> Result<DockerRoutes, DockerError> {
-        let services: Vec<SwarmService> = serde_json::from_slice(&self.get("/services")?)?;
-        let tasks: Vec<SwarmTask> = serde_json::from_slice(&self.get("/tasks")?)?;
-        let networks: Vec<SwarmNetwork> = serde_json::from_slice(&self.get("/networks")?)?;
-        let networks: HashMap<_, _> = networks
-            .into_iter()
-            .map(|network| (network.id, network.name))
-            .collect();
-        let mut tasks_by_service: HashMap<_, Vec<_>> = HashMap::new();
-        for task in tasks {
-            if task.desired_state == "running" && task.status.state == "running" {
-                tasks_by_service
-                    .entry(task.service_id.clone())
-                    .or_default()
-                    .push(task);
-            }
-        }
-        let mut containers = Vec::new();
-        for service in services {
-            let mut labels = service.spec.labels;
-            let prefix = cfg.label_prefix.trim_matches('.');
-            if !labels.keys().any(|key| {
-                key.strip_prefix(prefix)
-                    .is_some_and(|suffix| suffix.starts_with('.'))
-            }) {
-                continue;
-            }
-            labels
-                .entry(format!("{prefix}.backend"))
-                .or_insert_with(|| format!("swarm:{}", service.id));
-            if labels
-                .get(&format!("{prefix}.swarm_vip"))
-                .is_some_and(|value| parse_bool(value))
-            {
-                containers.push(swarm_container(
-                    service.id,
-                    service.spec.name,
-                    labels,
-                    service
-                        .endpoint
-                        .virtual_ips
-                        .into_iter()
-                        .filter_map(|vip| network_address(&networks, &vip.network_id, [vip.addr])),
-                ));
-                continue;
-            }
-            for task in tasks_by_service.remove(&service.id).unwrap_or_default() {
-                containers.push(swarm_container(
-                    task.id,
-                    service.spec.name.clone(),
-                    labels.clone(),
-                    task.networks_attachments
-                        .into_iter()
-                        .filter_map(|attachment| {
-                            network_address(&networks, &attachment.network.id, attachment.addresses)
-                        }),
-                ));
-            }
-        }
-        Ok(collect_routes(&containers, cfg))
-    }
-
-    fn get(&self, path: &str) -> Result<Vec<u8>, DockerError> {
-        let mut stream = UnixStream::connect(&self.socket)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-        let full_path = match &self.api_version {
-            Some(version) if !version.is_empty() => {
-                format!("/{}{}", version.trim_matches('/'), path)
-            }
-            _ => path.to_string(),
-        };
-        write!(
-            stream,
-            "GET {full_path} HTTP/1.1\r\nHost: docker\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
-        )?;
-        let mut response = Vec::with_capacity(16 * 1024);
-        stream.read_to_end(&mut response)?;
-        let (status, body) = parse_http_response(&response)?;
-        if status != 200 {
-            return Err(DockerError::Status {
-                status,
-                body: String::from_utf8_lossy(&body[..body.len().min(512)]).into_owned(),
-            });
-        }
-        Ok(body)
-    }
-}
-
-fn collect_routes(containers: &[Container], cfg: &DockerConfig) -> DockerRoutes {
+pub(super) fn collect_routes(containers: &[Container], cfg: &DockerConfig) -> DockerRoutes {
     let mut routes = Vec::with_capacity(containers.len());
     let mut errors = Vec::new();
     let mut groups: BTreeMap<String, Vec<RouteSpec>> = BTreeMap::new();
@@ -299,155 +157,6 @@ fn expand_routes<'a>(
         expanded.push(Cow::Owned(item));
     }
     Ok(expanded)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct SwarmService {
-    #[serde(rename = "ID")]
-    id: String,
-    spec: SwarmSpec,
-    #[serde(default)]
-    endpoint: SwarmEndpoint,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct SwarmSpec {
-    name: String,
-    #[serde(default)]
-    labels: HashMap<String, String>,
-}
-
-#[derive(Default, Deserialize)]
-struct SwarmEndpoint {
-    #[serde(default, rename = "VirtualIPs")]
-    virtual_ips: Vec<SwarmVip>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct SwarmVip {
-    #[serde(rename = "NetworkID")]
-    network_id: String,
-    addr: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct SwarmTask {
-    #[serde(rename = "ID")]
-    id: String,
-    #[serde(rename = "ServiceID")]
-    service_id: String,
-    desired_state: String,
-    status: SwarmStatus,
-    #[serde(default)]
-    networks_attachments: Vec<SwarmAttachment>,
-}
-
-#[derive(Deserialize)]
-struct SwarmStatus {
-    #[serde(rename = "State")]
-    state: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct SwarmAttachment {
-    network: SwarmNetwork,
-    #[serde(default)]
-    addresses: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct SwarmNetwork {
-    #[serde(rename = "ID", alias = "Id")]
-    id: String,
-    #[serde(default)]
-    name: String,
-}
-
-fn network_address(
-    networks: &HashMap<String, String>,
-    id: &str,
-    addresses: impl IntoIterator<Item = String>,
-) -> Option<(String, Network)> {
-    let mut network = Network::default();
-    for address in addresses {
-        let address = address.split('/').next().unwrap_or_default();
-        match address.parse::<std::net::IpAddr>().ok()? {
-            std::net::IpAddr::V4(_) => network.ip_address = address.into(),
-            std::net::IpAddr::V6(_) => network.global_ipv6_address = address.into(),
-        }
-    }
-    Some((networks.get(id)?.clone(), network))
-}
-
-fn swarm_container(
-    id: String,
-    name: String,
-    labels: HashMap<String, String>,
-    networks: impl IntoIterator<Item = (String, Network)>,
-) -> Container {
-    Container {
-        id,
-        names: vec![name],
-        labels,
-        state: "running".into(),
-        network_settings: NetworkSettings {
-            networks: networks.into_iter().collect(),
-        },
-        ports: Vec::new(),
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct Container {
-    #[serde(default, rename = "Id")]
-    id: String,
-    #[serde(default, rename = "Names")]
-    names: Vec<String>,
-    #[serde(default, rename = "Labels")]
-    labels: HashMap<String, String>,
-    #[serde(default, rename = "State")]
-    state: String,
-    #[serde(default, rename = "NetworkSettings")]
-    network_settings: NetworkSettings,
-    #[serde(default, rename = "Ports")]
-    ports: Vec<ContainerPort>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct ContainerPort {
-    private_port: u16,
-    #[serde(rename = "Type")]
-    protocol: String,
-}
-
-impl Container {
-    fn name(&self) -> &str {
-        self.names
-            .first()
-            .map(|name| name.trim_start_matches('/'))
-            .unwrap_or(&self.id)
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct NetworkSettings {
-    #[serde(default, rename = "Networks")]
-    networks: HashMap<String, Network>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct Network {
-    #[serde(default, rename = "IPAddress")]
-    ip_address: String,
-    #[serde(default, rename = "GlobalIPv6Address")]
-    global_ipv6_address: String,
 }
 
 fn route_from_container(
@@ -674,79 +383,9 @@ fn container_ip(container: &Container, network: Option<&str>) -> Option<String> 
     None
 }
 
-fn parse_http_response(response: &[u8]) -> Result<(u16, Vec<u8>), DockerError> {
-    let header_end = find_subslice(response, b"\r\n\r\n")
-        .ok_or_else(|| DockerError::Http("missing header terminator".to_string()))?;
-    let head = std::str::from_utf8(&response[..header_end])
-        .map_err(|_| DockerError::Http("non-utf8 headers".to_string()))?;
-    let body = &response[header_end + 4..];
-    let mut lines = head.split("\r\n");
-    let status_line = lines
-        .next()
-        .ok_or_else(|| DockerError::Http("empty response".to_string()))?;
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .ok_or_else(|| DockerError::Http("missing status code".to_string()))?
-        .parse()
-        .map_err(|_| DockerError::Http("invalid status code".to_string()))?;
-
-    let mut content_length: Option<usize> = None;
-    let mut chunked = false;
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        let name = name.trim();
-        let value = value.trim();
-        if name.eq_ignore_ascii_case("content-length") {
-            content_length = value.parse().ok();
-        } else if name.eq_ignore_ascii_case("transfer-encoding")
-            && value.eq_ignore_ascii_case("chunked")
-        {
-            chunked = true;
-        }
-    }
-    let body = if chunked {
-        decode_chunked(body)?
-    } else if let Some(len) = content_length {
-        body[..body.len().min(len)].to_vec()
-    } else {
-        body.to_vec()
-    };
-    Ok((status, body))
-}
-
-fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, DockerError> {
-    let mut out = Vec::with_capacity(body.len());
-    loop {
-        let line_end = find_subslice(body, b"\r\n")
-            .ok_or_else(|| DockerError::Http("truncated chunk size".to_string()))?;
-        let line = std::str::from_utf8(&body[..line_end])
-            .map_err(|_| DockerError::Http("invalid chunk size".to_string()))?;
-        let size_field = line.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_field, 16)
-            .map_err(|_| DockerError::Http("invalid chunk size".to_string()))?;
-        body = &body[line_end + 2..];
-        if size == 0 {
-            return Ok(out);
-        }
-        if body.len() < size + 2 {
-            return Err(DockerError::Http("truncated chunk body".to_string()));
-        }
-        out.extend_from_slice(&body[..size]);
-        body = &body[size + 2..];
-    }
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::container::{Network, NetworkSettings};
     use super::*;
 
     fn container(labels: &[(&str, &str)], ip: &str) -> Container {
@@ -804,7 +443,10 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(route_from_container(
-            &container(&[("qora.enable", "false"), ("qora.port", "80")], "172.18.0.5"),
+            &container(
+                &[("qora.enable", "false"), ("qora.port", "80")],
+                "172.18.0.5"
+            ),
             &cfg()
         )
         .unwrap()
@@ -859,22 +501,5 @@ mod tests {
     fn missing_port_is_an_error() {
         let c = container(&[("qora.enable", "true")], "172.18.0.5");
         assert!(route_from_container(&c, &cfg()).is_err());
-    }
-
-    #[test]
-    fn parses_chunked_body() {
-        let response =
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n[{\"\r\n2\r\n}]\r\n0\r\n\r\n";
-        let (status, body) = parse_http_response(response).unwrap();
-        assert_eq!(status, 200);
-        assert_eq!(body, b"[{\"}]");
-    }
-
-    #[test]
-    fn parses_content_length_body() {
-        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]extra";
-        let (status, body) = parse_http_response(response).unwrap();
-        assert_eq!(status, 200);
-        assert_eq!(body, b"[]");
     }
 }

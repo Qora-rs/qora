@@ -1,102 +1,42 @@
 //! Pingora `ProxyHttp` implementation for TCP (HTTP/1.1 and HTTP/2).
 
+mod context;
+mod peer;
+
+use context::ProxyCtx;
+use peer::CachedClientCert;
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use qora_core::request::{Decision, HeaderViewMut, Protocol, RequestView, ResponseView};
-use qora_core::route::{CompiledRoute, EntryPoint};
 use http::{header, HeaderValue};
 use log::{debug, info};
 use pingora::http::ResponseHeader;
-use pingora::protocols::http::compression::ResponseCompressionCtx;
-use pingora::protocols::tls::ALPN;
 use pingora::proxy::{ProxyHttp, Session};
 use pingora::upstreams::peer::HttpPeer;
-use pingora::utils::tls::CertKey;
 use pingora::Result;
+use qora_core::request::{Decision, HeaderViewMut, Protocol, RequestView, ResponseView};
+use qora_core::route::EntryPoint;
 
+use crate::app::shared::SharedState;
 use crate::pingora_frontend::respond;
-use crate::shared::SharedState;
 
 pub struct QoraProxy {
-    pub state: Arc<SharedState>,
+    state: Arc<SharedState>,
     /// Parsed upstream client certificates, keyed by route id. Only routes with
     /// mutual TLS populate this cache.
-    pub(crate) upstream_certs: Mutex<HashMap<Arc<str>, CachedClientCert>>,
-    pub(crate) resolver: crate::pingora_frontend::resolve::Resolver,
-}
-
-pub(crate) struct CachedClientCert {
-    policy: qora_core::route::UpstreamTls,
-    key: Arc<CertKey>,
-}
-
-pub struct ProxyCtx {
-    route: Option<Arc<CompiledRoute>>,
-    origin: Option<HeaderValue>,
-    peer: std::net::SocketAddr,
-    protocol: Protocol,
-    compression: Option<ResponseCompressionCtx>,
-    start: Instant,
-    endpoint: Option<usize>,
-    connect_retried: bool,
-    request_slot: Option<qora_core::route::InFlightGuard>,
-    circuit: Option<qora_core::route::CircuitRequest>,
-}
-
-impl ProxyCtx {
-    fn new() -> Self {
-        Self {
-            route: None,
-            origin: None,
-            peer: std::net::SocketAddr::from(([0, 0, 0, 0], 0)),
-            protocol: Protocol::Http1,
-            compression: None,
-            start: Instant::now(),
-            endpoint: None,
-            connect_retried: false,
-            request_slot: None,
-            circuit: None,
-        }
-    }
+    upstream_certs: Mutex<HashMap<Arc<str>, CachedClientCert>>,
+    resolver: crate::pingora_frontend::resolve::Resolver,
 }
 
 impl QoraProxy {
-    fn client_cert(&self, route: &CompiledRoute) -> Option<Arc<CertKey>> {
-        let tls = route.upstream.tls_options()?;
-        let cert_pem = tls.client_cert_pem.as_deref()?;
-        let key_pem = tls.client_key_pem.as_deref()?;
-        let mut cache = self.upstream_certs.lock().ok()?;
-        if let Some(cert) = cache.get(&route.id) {
-            if &cert.policy == tls {
-                return Some(cert.key.clone());
-            }
+    pub fn new(state: Arc<SharedState>) -> Self {
+        Self {
+            state,
+            upstream_certs: Mutex::default(),
+            resolver: Default::default(),
         }
-        let certs: Vec<Vec<u8>> = rustls_pemfile::certs(&mut Cursor::new(cert_pem))
-            .filter_map(Result::ok)
-            .map(|cert| cert.to_vec())
-            .collect();
-        let key = rustls_pemfile::private_key(&mut Cursor::new(key_pem))
-            .ok()
-            .flatten()?
-            .secret_der()
-            .to_vec();
-        if certs.is_empty() {
-            debug!("upstream client certificate for {} is empty", route.id);
-            return None;
-        }
-        let cert = Arc::new(CertKey::new(certs, key));
-        cache.insert(
-            route.id.clone(),
-            CachedClientCert {
-                policy: tls.clone(),
-                key: cert.clone(),
-            },
-        );
-        Some(cert)
     }
 
     /// Redirect for a plain-HTTP request when an HTTPS listener exists and the host has a CA-issued
@@ -151,6 +91,11 @@ impl QoraProxy {
 impl ProxyHttp for QoraProxy {
     type CTX = ProxyCtx;
 
+    fn init_downstream_modules(&self, _modules: &mut pingora::modules::http::HttpModules) {
+        // Compression is negotiated by route in request_filter. Pingora's
+        // default disabled compressor would allocate a second context per request.
+    }
+
     fn new_ctx(&self) -> Self::CTX {
         ProxyCtx::new()
     }
@@ -160,7 +105,6 @@ impl ProxyHttp for QoraProxy {
         // response header and first body chunk into one write instead of
         // blocking the upstream reader while the client is slow.
         session.set_proxy_tasks_enabled(true);
-        ctx.start = Instant::now();
         ctx.protocol = if session.is_http2() {
             Protocol::Http2
         } else {
@@ -174,7 +118,8 @@ impl ProxyHttp for QoraProxy {
         ctx.peer = if self.state.config.listeners.proxy_protocol.is_empty() {
             transport_peer
         } else {
-            crate::proxy_protocol::client_address(session).unwrap_or(transport_peer)
+            crate::pingora_frontend::proxy_protocol::client_address(session)
+                .unwrap_or(transport_peer)
         };
         // ACME HTTP-01 challenges are served before routing, on any TCP
         // listener (the CA always uses plain HTTP on port 80).
@@ -275,7 +220,7 @@ impl ProxyHttp for QoraProxy {
                 .digest()
                 .is_some_and(|digest| digest.ssl_digest.is_some());
             let req = session.req_header();
-            let auth = match crate::access::authorize(
+            let auth = match crate::policy::access::authorize(
                 policy,
                 ctx.peer.ip(),
                 &req.method,
@@ -357,7 +302,7 @@ impl ProxyHttp for QoraProxy {
             add_forwarded_headers(session, ctx, trusted);
         }
         if let Some((target, prefix, replaced)) =
-            crate::request_policy::rewritten_target(&route, &session.req_header().uri)
+            crate::policy::request_policy::rewritten_target(&route, &session.req_header().uri)
         {
             let req = session.req_header_mut();
             req.set_raw_path(target.as_bytes())?;
@@ -371,11 +316,12 @@ impl ProxyHttp for QoraProxy {
 
         if let Some(policy) = &route.compression {
             let request = session.req_header();
-            ctx.compression = crate::compression::build_ctx(
+            ctx.compression = crate::policy::compression::build_ctx(
                 policy,
                 request.headers.get(header::ACCEPT_ENCODING),
                 &request.method,
-            );
+            )
+            .map(Box::new);
         }
 
         if let Some(limit) = &route.in_flight {
@@ -433,65 +379,7 @@ impl ProxyHttp for QoraProxy {
         session: &mut Session,
         ctx: &mut Self::CTX,
     ) -> Result<Box<HttpPeer>> {
-        let route = ctx
-            .route
-            .as_ref()
-            .expect("upstream_peer called without a route");
-        let preferred = if route.sticky_cookie.is_some() && ctx.endpoint.is_none() {
-            crate::request_policy::sticky_id(route, &session.req_header().headers)
-                .and_then(|id| route.upstream.sticky_endpoint(id))
-        } else {
-            None
-        };
-        let (index, endpoint) = preferred
-            .or_else(|| match ctx.endpoint {
-                Some(previous) => route
-                    .upstream
-                    .alternate_endpoint(previous)
-                    .or_else(|| route.upstream.next_endpoint()),
-                None => route.upstream.next_endpoint(),
-            })
-            .ok_or_else(|| pingora::Error::new(pingora::ErrorType::HTTPStatus(503)))?;
-        ctx.endpoint = Some(index);
-        let tls = route.upstream.tls_options();
-        let sni = if route.upstream.is_tls() {
-            tls.and_then(|tls| tls.sni.as_ref())
-                .map_or_else(|| endpoint.host.to_string(), |sni| sni.to_string())
-        } else {
-            String::new()
-        };
-        let addr = self
-            .resolver
-            .resolve(&endpoint.authority, &endpoint.host, endpoint.port)
-            .await
-            .map_err(|err| {
-                let mut error = pingora::Error::because(
-                    pingora::ErrorType::ConnectNoRoute,
-                    format!("resolve {}", endpoint.authority),
-                    err,
-                );
-                error.as_up();
-                error
-            })?;
-        let mut peer = Box::new(HttpPeer::new(addr, route.upstream.is_tls(), sni));
-        peer.options.connection_timeout = Some(route.timeout.min(Duration::from_secs(5)));
-        peer.options.read_timeout = Some(route.timeout);
-        peer.options.write_timeout = Some(route.timeout);
-        if route.upstream.scheme() == "h2c" {
-            peer.options.alpn = ALPN::H2;
-        }
-        if let Some(tls) = tls {
-            peer.options.verify_cert = tls.verify_cert;
-            peer.options.verify_hostname = tls.verify_hostname;
-            peer.options.alpn = match tls.alpn.as_deref() {
-                Some("h1") => ALPN::H1,
-                Some("h2") => ALPN::H2,
-                Some("h2h1") => ALPN::H2H1,
-                _ => peer.options.alpn.clone(),
-            };
-            peer.client_cert_key = self.client_cert(route);
-        }
-        Ok(peer)
+        self.select_peer(session, ctx).await
     }
 
     fn fail_to_connect(
@@ -559,9 +447,11 @@ impl ProxyHttp for QoraProxy {
         }
         if let (Some(route), Some(index)) = (&ctx.route, ctx.endpoint) {
             route.upstream.observe_latency(index, ctx.start);
-            if let Some(cookie) =
-                crate::request_policy::sticky_response(route, index, &session.req_header().headers)
-            {
+            if let Some(cookie) = crate::policy::request_policy::sticky_response(
+                route,
+                index,
+                &session.req_header().headers,
+            ) {
                 upstream_response.append_header(header::SET_COOKIE, cookie)?;
             }
         }
@@ -572,21 +462,22 @@ impl ProxyHttp for QoraProxy {
                 .route
                 .as_ref()
                 .is_none_or(|route| route.access.is_none())
-                && crate::browser_cache::request_cacheable(&req.method, &req.headers)
-                && crate::browser_cache::response_eligible(
+                && crate::policy::browser_cache::request_cacheable(&req.method, &req.headers)
+                && crate::policy::browser_cache::response_eligible(
                     upstream_response.status,
                     &upstream_response.headers,
                 )
             {
                 upstream_response.insert_header(header::CACHE_CONTROL, cache_control.clone())?;
-                upstream_response.append_header(header::VARY, crate::browser_cache::VARY)?;
+                upstream_response
+                    .append_header(header::VARY, crate::policy::browser_cache::VARY)?;
             }
         }
 
         if let Some(route) = &ctx.route {
             if let Some(policy) = &route.compression {
                 if let Some(mut compression) = ctx.compression.take() {
-                    if crate::compression::response_eligible(
+                    if crate::policy::compression::response_eligible(
                         policy,
                         &session.req_header().method,
                         upstream_response.status,
@@ -650,22 +541,24 @@ impl ProxyHttp for QoraProxy {
                 circuit.complete(e.is_none() && status > 0 && status < 500);
             }
         }
-        let elapsed = ctx.start.elapsed();
-        self.state.metrics.observe(ctx.protocol, status, elapsed);
-        if self.state.access_log {
-            let req = session.req_header();
-            info!(
-                "{} {} {} {} {}us route={}",
-                ctx.peer.ip(),
-                req.method,
-                req.uri.path(),
-                status,
-                elapsed.as_micros(),
-                ctx.route
-                    .as_ref()
-                    .map(|route| route.id.as_ref())
-                    .unwrap_or("-")
-            );
+        if self.state.metrics.enabled() || self.state.access_log {
+            let elapsed = ctx.start.elapsed();
+            self.state.metrics.observe(ctx.protocol, status, elapsed);
+            if self.state.access_log {
+                let req = session.req_header();
+                info!(
+                    "{} {} {} {} {}us route={}",
+                    ctx.peer.ip(),
+                    req.method,
+                    req.uri.path(),
+                    status,
+                    elapsed.as_micros(),
+                    ctx.route
+                        .as_ref()
+                        .map(|route| route.id.as_ref())
+                        .unwrap_or("-")
+                );
+            }
         }
         if let Some(error) = e {
             if self.state.error_log {
@@ -681,21 +574,13 @@ fn add_forwarded_headers(session: &mut Session, ctx: &ProxyCtx, trusted: bool) {
         .is_some_and(|digest| digest.ssl_digest.is_some());
     let req = session.req_header_mut();
     let ip = ctx.peer.ip();
-    if !trusted && crate::request_policy::has_incoming_forwarding(&req.headers) {
-        for name in crate::request_policy::INCOMING_FORWARDING {
+    if !trusted && crate::policy::request_policy::has_incoming_forwarding(&req.headers) {
+        for name in crate::policy::request_policy::INCOMING_FORWARDING {
             req.remove_header(name);
         }
     }
-    let value = match req.headers.get("x-forwarded-for") {
-        Some(existing) => match existing.to_str() {
-            Ok(existing) if !existing.is_empty() => format!("{existing}, {ip}"),
-            _ => ip.to_string(),
-        },
-        None => ip.to_string(),
-    };
-    if let Ok(value) = HeaderValue::from_str(&value) {
-        let _ = req.insert_header("x-forwarded-for", value);
-    }
+    let value = crate::policy::request_policy::forwarded_for(&req.headers, ip);
+    let _ = req.insert_header("x-forwarded-for", value);
     let _ = req.insert_header("x-forwarded-proto", if tls { "https" } else { "http" });
     if let Some(host) = req.headers.get(header::HOST).cloned() {
         let _ = req.insert_header("x-forwarded-host", host);

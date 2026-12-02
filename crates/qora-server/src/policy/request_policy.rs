@@ -1,5 +1,5 @@
-use qora_core::route::CompiledRoute;
 use http::{HeaderValue, Uri};
+use qora_core::route::CompiledRoute;
 
 pub const INCOMING_FORWARDING: [&str; 8] = [
     "forwarded",
@@ -17,6 +17,16 @@ pub fn has_incoming_forwarding(headers: &http::HeaderMap) -> bool {
         let name = name.as_str();
         name.starts_with("x-") && INCOMING_FORWARDING.contains(&name) || name == "forwarded"
     })
+}
+
+/// Preserve a trusted forwarding chain and move its formatted bytes into the header.
+pub fn forwarded_for(headers: &http::HeaderMap, ip: std::net::IpAddr) -> HeaderValue {
+    let value = match headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        Some(existing) if !existing.is_empty() => format!("{existing}, {ip}"),
+        _ => ip.to_string(),
+    };
+    HeaderValue::from_maybe_shared(bytes::Bytes::from(value))
+        .expect("visible ASCII and an IP address")
 }
 
 pub fn sticky_id<'a>(route: &CompiledRoute, headers: &'a http::HeaderMap) -> Option<&'a str> {

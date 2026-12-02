@@ -147,6 +147,9 @@ version = "1"
 [dependencies.httpdate]
 version = "1"
 
+[dependencies.smallvec]
+version = "1"
+
 [dependencies.libc]
 version = "0.2.70"
 

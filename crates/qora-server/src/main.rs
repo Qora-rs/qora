@@ -1,21 +1,10 @@
-mod access;
-#[cfg(feature = "acme")]
-mod acme;
 mod app;
-mod browser_cache;
-mod certs;
-mod compression;
-mod config_loader;
-mod docker;
+mod discovery;
 mod h3_proxy;
-mod health;
 mod metrics;
 mod pingora_frontend;
-mod proxy_protocol;
-mod reload;
-mod request_policy;
-mod shared;
-mod tls;
+mod policy;
+mod security;
 
 use std::path::PathBuf;
 
@@ -26,7 +15,11 @@ use clap::Parser;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[derive(Debug, Parser)]
-#[command(name = "qora", version, about = "HTTP/1.1, HTTP/2 and HTTP/3 reverse proxy")]
+#[command(
+    name = "qora",
+    version,
+    about = "HTTP/1.1, HTTP/2 and HTTP/3 reverse proxy"
+)]
 struct Args {
     /// Configuration file (YAML).
     #[arg(short, long, env = "QORA_CONFIG", default_value = "qora.yaml")]
@@ -37,6 +30,12 @@ struct Args {
 }
 
 fn main() {
+    // Workers touch small parts of mimalloc arenas. Avoid backing those pages
+    // with 2 MiB each, but respect an explicit allocator setting.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("MIMALLOC_ALLOW_THP").is_none() {
+        let _ = nix::sys::prctl::set_thp_disable(true);
+    }
     let args = Args::parse();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .format_timestamp_millis()

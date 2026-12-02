@@ -96,6 +96,7 @@ run_sample() {
     oha -z 1s -c "$CONCURRENCY" --no-tui "http://127.0.0.1:$HTTP_PORT/" >/dev/null
     oha -z "${SECS}s" -c "$CONCURRENCY" --no-tui "http://127.0.0.1:$HTTP_PORT/" \
         >"$RESULTS/$name-h1-$rep.txt"
+    awk '/^VmHWM:/ {print $2}' "/proc/$QORA_PID/status" >"$RESULTS/$name-peak-h1-$rep.txt"
     oha -z "${SECS}s" -c "$CONCURRENCY" -p 1 --http-version 2 --insecure --no-tui \
         "https://127.0.0.1:$HTTPS_PORT/" >"$RESULTS/$name-h2-$rep.txt"
     "$BASELINE/h3load" --connect "127.0.0.1:$HTTPS_PORT" -n "$REQUESTS" \
@@ -149,7 +150,7 @@ p99_ms() {
     }' "$@" | median
 }
 
-printf 'Build\tHTTP/1.1 req/s\tHTTP/2 req/s\tHTTP/3 req/s\tHTTP/1.1 p99 ms\tHTTP/2 p99 ms\tLoaded RSS KiB\n'
+printf 'Build\tHTTP/1.1 req/s\tHTTP/2 req/s\tHTTP/3 req/s\tHTTP/1.1 p99 ms\tHTTP/2 p99 ms\tLoaded RSS KiB\tPeak RSS through HTTP/1.1 KiB\n'
 for name in baseline candidate; do
     h1=$(awk '/Requests\/sec:/ {print $2}' "$RESULTS/$name"-h1-*.txt | median)
     h2=$(awk '/Requests\/sec:/ {print $2}' "$RESULTS/$name"-h2-*.txt | median)
@@ -157,5 +158,6 @@ for name in baseline candidate; do
     p99_h1=$(p99_ms "$RESULTS/$name"-h1-*.txt)
     p99_h2=$(p99_ms "$RESULTS/$name"-h2-*.txt)
     rss=$(cat "$RESULTS/$name"-rss-*.txt | median)
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$h1" "$h2" "$h3" "$p99_h1" "$p99_h2" "$rss"
+    peak_h1=$(cat "$RESULTS/$name"-peak-h1-*.txt | median)
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$h1" "$h2" "$h3" "$p99_h1" "$p99_h2" "$rss" "$peak_h1"
 done

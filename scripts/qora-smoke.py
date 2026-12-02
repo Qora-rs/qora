@@ -40,6 +40,13 @@ class Origin(http.server.BaseHTTPRequestHandler):
                 status = 401
         elif self.path == "/failure":
             status = 500
+        elif self.path == "/compressed":
+            body = self.headers["X-Payload"]
+            headers["Content-Type"] = "text/plain"
+            headers["X-Payload"] = body
+            for index in range(10):
+                name = f"X-Extra-{index}"
+                headers[name] = self.headers[name]
         elif self.path == "/slow":
             self.server.slow.set()
             time.sleep(0.5)
@@ -241,6 +248,8 @@ def smoke(binary, directory):
             {"path": "/failure", "upstream": first,
              "circuit_breaker": {"consecutive_failures": 1, "open_ms": 10_000}},
             {"path": "/slow", "upstream": first, "max_in_flight": 1},
+            {"path": "/compressed", "upstream": first,
+             "middlewares": [{"name": "compression", "options": {"algorithms": ["gzip"]}}]},
             {"path": "/secure-origin", "upstream": f"https://127.0.0.1:{secure_origin.server_port}"},
             {"path": "/old", "upstream": first, "middlewares": [
                 {"redirect": {"regex": "^/old/(.*)$", "location": "/new/$1", "permanent": True}},
@@ -260,6 +269,17 @@ def smoke(binary, directory):
     try:
         wait_for(lambda: curl(metrics + "/ping") == (200, "OK\n"), "metrics listener did not start")
         assert curl(http + "/") == (200, "one")
+        # Both directions exceed the HTTP/1 parser's initial buffer capacity.
+        payload = "abc" * 4096
+        extra_headers = [part for index in range(10) for part in ("-H", f"X-Extra-{index}: {index}")]
+        status, response = curl(http + "/compressed", "-i", "--compressed",
+                                "-H", "Accept-Encoding: gzip", "-H", "X-Payload: " + payload,
+                                *extra_headers)
+        headers, body = response.split("\n\n", 1)
+        assert status == 200 and body == payload
+        assert "content-encoding: gzip" in headers.lower()
+        assert "x-payload: " + payload in headers.lower()
+        assert all(f"x-extra-{index}: {index}\n" in headers.lower() + "\n" for index in range(10))
         check_websocket(http_port)
         assert proxy_request(proxy_port, b"PROXY TCP4 192.0.2.42 127.0.0.1 4321 80\r\n").endswith(
             b"/echo|-|192.0.2.42|-")

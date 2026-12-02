@@ -22,7 +22,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 
-use crate::shared::SharedState;
+use crate::app::shared::SharedState;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type H3Client = Client<HttpConnector, UnsyncBoxBody<Bytes, BoxError>>;
@@ -221,7 +221,7 @@ pub fn start(
     let runtime = quinn::default_runtime().ok_or_else(|| anyhow::anyhow!("no tokio runtime"))?;
     // One config for every endpoint so TLS tickets resume on any of them.
     let config =
-        crate::tls::quic_server_config(shared.state.certs.clone(), &shared.state.config.tls)?;
+        crate::security::tls::quic_server_config(shared.state.certs.clone(), &shared.state.config.tls)?;
     let mut endpoints = Vec::with_capacity(count.max(1));
     for _ in 0..count.max(1) {
         let config = config.clone();
