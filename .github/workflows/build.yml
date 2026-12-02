@@ -44,12 +44,22 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Read Qora version
+        id: version
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib
+
+          with open("Cargo.toml", "rb") as manifest:
+              version = tomllib.load(manifest)["workspace"]["package"]["version"]
+          print(f"tag=v{version.replace('+', '-')}")
+          PY
       - uses: docker/metadata-action@v5
         id: metadata
         with:
           images: ${{ steps.registry.outputs.image }}
           tags: |
-            type=sha,prefix=sha-,format=long
+            type=raw,value=${{ steps.version.outputs.tag }},enable=${{ github.ref_type != 'tag' }}
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
       - uses: docker/build-push-action@v6

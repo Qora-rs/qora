@@ -12,9 +12,11 @@ without pushing it. Set the optional repository variable
 `DOCKERHUB_REPOSITORY` to `namespace/repository`; otherwise the workflow uses
 `<repository-owner>/qora` with the owner lowercased for Docker Hub.
 
-The default branch publishes `latest`, and git tags matching `v*` publish an
-image with that tag. Published builds also get `sha-<full-commit>`. Use a `v*`
-or SHA tag in production when you need an identifiable rollback target.
+The default branch publishes `latest` and a tag based on the workspace version
+in `Cargo.toml` (for example, `v0.1.0`). Builds from git tags matching `v*` use
+the git tag. Update the workspace version for each release. For an exact
+rollback target, pin the image digest, since builds of the same workspace
+version can update its tag.
 
 ## Develop the documentation
 

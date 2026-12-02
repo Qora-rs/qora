@@ -5,8 +5,8 @@ description: Run Qora with Docker or Podman and persist certificate state.
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-The published image target is `linux/amd64`. Use a version tag for a release or
-a `sha-<full-commit>` tag to pin a build. An upstream address in the container
+The published image target is `linux/amd64`. Use a version tag such as `v0.1.0`
+or pin the image digest for an exact build. An upstream address in the container
 configuration must be reachable from the container. `127.0.0.1` refers to the
 Qora container itself.
 
