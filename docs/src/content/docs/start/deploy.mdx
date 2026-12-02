@@ -28,7 +28,7 @@ docker run --rm --name qora \
 ```
 
 To use a published image instead of building, replace the image argument with
-`docker.io/qora-rs/qora:<tag>` or your configured Docker Hub repository. When
+`ghcr.io/qora-rs/qora:<tag>`. When
 origins are containers, join their network and use their service names or
 [enable discovery](../../configure/docker/).
 
@@ -49,7 +49,7 @@ podman compose -f podman/proxy.yml up -d
 
 | Variable | Default |
 | --- | --- |
-| `QORA_IMAGE` | `docker.io/qora-rs/qora:latest` |
+| `QORA_IMAGE` | `ghcr.io/qora-rs/qora:latest` |
 | `QORA_CONFIG` | `/etc/qora/qora.yaml` on the host |
 | `QORA_DATA_DIR` | `/srv/qora/data` on the host |
 | `QORA_NETWORK` | `edge_net` |

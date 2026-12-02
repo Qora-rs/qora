@@ -1,16 +1,17 @@
 ---
 title: Releases and documentation
-description: Build release images on Docker Hub and deploy the documentation to GitHub Pages.
+description: Publish release images to GitHub Container Registry and deploy the documentation to GitHub Pages.
 ---
 
-## Docker Hub
+## GitHub Container Registry
 
 The Build and publish workflow tests the workspace, then builds the
-`linux/amd64` image. Configure GitHub Actions secrets `DOCKERHUB_USERNAME`
-and `DOCKERHUB_TOKEN` for publication. Without them, the job builds the image
-without pushing it. Set the optional repository variable
-`DOCKERHUB_REPOSITORY` to `namespace/repository`; otherwise the workflow uses
-`<repository-owner>/qora` with the owner lowercased for Docker Hub.
+`linux/amd64` image. It publishes to `ghcr.io/qora-rs/qora` using the
+repository's built-in `GITHUB_TOKEN` with package write access. Pull requests
+build the image without publishing it.
+
+GitHub creates new packages as private by default. To allow anonymous pulls,
+set the package visibility to **Public** in its package settings.
 
 The default branch publishes `latest`, and git tags matching `v*` publish an
 image with that tag. Published builds also get `sha-<full-commit>`. Use a `v*`
