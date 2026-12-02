@@ -1,6 +1,6 @@
 services:
   qora:
-    image: ${QORA_IMAGE:-ghcr.io/qora-rs/qora:latest}
+    image: ${QORA_IMAGE:-docker.io/qora-rs/qora:latest}
     ports:
       - 0.0.0.0:80:80/tcp
       - 0.0.0.0:443:443/tcp
