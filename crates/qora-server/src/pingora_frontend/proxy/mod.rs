@@ -73,6 +73,16 @@ impl QoraProxy {
             .rsplit_once(':')
             .filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit()))
             .map_or(host, |(n, _)| n);
+        if config.listeners.tls_passthrough.enabled {
+            let normalized = name
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if !crate::app::tls_passthrough::known_host(&self.state, &normalized) {
+                return None;
+            }
+        }
         if policy == HttpRedirect::Issued
             && !self
                 .state
@@ -115,11 +125,19 @@ impl ProxyHttp for QoraProxy {
             .and_then(|addr| addr.as_inet())
             .copied()
             .unwrap_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)));
-        ctx.peer = if self.state.config.listeners.proxy_protocol.is_empty() {
-            transport_peer
+        let proxy_peer = crate::pingora_frontend::proxy_protocol::client_address(session);
+        ctx.peer = proxy_peer.unwrap_or(transport_peer);
+        // Internal SNI passthrough connections carry the real client address in
+        // a loopback PROXY header; evaluate incoming forwarding chains against
+        // that address rather than the loopback transport peer.
+        let internal_https = session
+            .server_addr()
+            .and_then(|addr| addr.as_inet())
+            .is_some_and(|addr| self.state.https_listener_aliases.contains_key(addr));
+        let transport_peer = if internal_https {
+            ctx.peer
         } else {
-            crate::pingora_frontend::proxy_protocol::client_address(session)
-                .unwrap_or(transport_peer)
+            transport_peer
         };
         // ACME HTTP-01 challenges are served before routing, on any TCP
         // listener (the CA always uses plain HTTP on port 80).
@@ -144,21 +162,38 @@ impl ProxyHttp for QoraProxy {
                     .ok()
                     .and_then(|challenges| challenges.get(token).cloned())
             };
-            let response = match value {
-                Some(value) => {
-                    let mut response = qora_core::ImmediateResponse::with_body(
-                        http::StatusCode::OK,
-                        bytes::Bytes::copy_from_slice(value.as_bytes()),
-                    );
-                    response
-                        .headers
-                        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-                    response
-                }
-                None => respond::plain(http::StatusCode::NOT_FOUND, "no challenge\n"),
-            };
-            respond::send(&mut *session, response).await?;
-            return Ok(true);
+            if let Some(value) = value {
+                let mut response = qora_core::ImmediateResponse::with_body(
+                    http::StatusCode::OK,
+                    bytes::Bytes::copy_from_slice(value.as_bytes()),
+                );
+                response
+                    .headers
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+                respond::send(&mut *session, response).await?;
+                return Ok(true);
+            }
+            // With TLS passthrough, unknown hosts belong to the upstream proxy;
+            // let its HTTP-01 challenges reach the normal routing table.
+            let host = session
+                .req_header()
+                .headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .map(|host| {
+                    qora_core::route::strip_host_port(host)
+                        .trim_end_matches('.')
+                        .to_ascii_lowercase()
+                });
+            let foreign = self.state.config.listeners.tls_passthrough.enabled
+                && host
+                    .as_deref()
+                    .is_none_or(|host| !crate::app::tls_passthrough::known_host(&self.state, host));
+            if !foreign {
+                let response = respond::plain(http::StatusCode::NOT_FOUND, "no challenge\n");
+                respond::send(&mut *session, response).await?;
+                return Ok(true);
+            }
         }
 
         // Plain HTTP for a host with a CA-issued certificate → HTTPS (ACME above stays on HTTP).

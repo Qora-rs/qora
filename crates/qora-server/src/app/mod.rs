@@ -5,6 +5,7 @@ mod control;
 pub(crate) mod health;
 mod listeners;
 pub(crate) mod shared;
+pub(crate) mod tls_passthrough;
 
 use control::Control;
 use listeners::start_pingora;
@@ -65,6 +66,9 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
         .any(|addr| http_addrs.contains(addr) || https_addrs.contains(addr))
     {
         bail!("metrics listener must use a different address from HTTP and HTTPS listeners");
+    }
+    if config.listeners.tls_passthrough.enabled && https_addrs.is_empty() {
+        bail!("listeners.tls_passthrough requires a valid HTTPS listener");
     }
     for error in &listener_errors {
         warn!("{error}");
@@ -150,6 +154,39 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
     }
     let store = CertStore::new(cert_build.map);
 
+    // TLS SNI passthrough binds the public HTTPS addresses itself and hands
+    // known-SNI connections to a loopback Pingora listener.
+    let mut pingora_https_addrs = https_addrs.clone();
+    let mut passthrough_binds = Vec::new();
+    let mut https_listener_aliases = HashMap::new();
+    if config.listeners.tls_passthrough.enabled {
+        pingora_https_addrs.clear();
+        for public in &https_addrs {
+            // shortcut: Pingora binds listeners by address, so the loopback port
+            // is probed and released before Pingora binds it (tiny startup race).
+            let probe = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .context("reserve internal TLS listener port")?;
+            let internal = probe.local_addr()?;
+            drop(probe);
+            let listener = std::net::TcpListener::bind(public)
+                .with_context(|| format!("bind HTTPS listener {public}"))?;
+            listener.set_nonblocking(true)?;
+            https_listener_aliases.insert(internal, *public);
+            passthrough_binds.push((listener, internal));
+            pingora_https_addrs.push(internal);
+        }
+    }
+
+    let mut effective_proxy_protocol = config.listeners.proxy_protocol.clone();
+    for (_, internal) in &passthrough_binds {
+        let trusted = if internal.is_ipv4() {
+            "127.0.0.1/32".parse().expect("valid loopback CIDR")
+        } else {
+            "::1/128".parse().expect("valid loopback CIDR")
+        };
+        effective_proxy_protocol.insert(*internal, vec![trusted]);
+    }
+
     let alt_svc = if config.runtime.advertise_h3 && !quic_addrs.is_empty() {
         quic_addrs.first().and_then(|addr| {
             HeaderValue::from_str(&format!("h3=\":{}\"; ma=86400", addr.port())).ok()
@@ -173,6 +210,7 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
         config: Arc::new(config),
         challenges: Arc::new(RwLock::new(HashMap::new())),
         tls_challenges: CertStore::empty(),
+        https_listener_aliases,
     });
 
     let control = Control {
@@ -183,6 +221,7 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
         docker_routes,
         initial_hosts,
         quic_addrs: quic_addrs.clone(),
+        passthrough_binds,
     };
     let spawned = std::thread::Builder::new()
         .name("qora-control".to_string())
@@ -198,5 +237,11 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
         quic_addrs.len(),
         state.router().host_count()
     );
-    start_pingora(state, &http_addrs, &https_addrs, metrics_addrs.first())
+    start_pingora(
+        state,
+        &http_addrs,
+        &pingora_https_addrs,
+        metrics_addrs.first(),
+        &effective_proxy_protocol,
+    )
 }

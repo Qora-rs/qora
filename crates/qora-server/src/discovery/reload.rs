@@ -8,15 +8,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use log::{info, warn};
 use qora_core::config::{DockerConfig, MiddlewareSpec, RouteSpec, TlsConfig};
 use qora_core::middleware::MiddlewareRegistry;
 use qora_core::route::{compile, CompileOptions};
-use log::{info, warn};
 use tokio::sync::mpsc;
 
+use crate::app::shared::SharedState;
 use crate::discovery::config_loader;
 use crate::discovery::docker::{DockerClient, DockerRoutes};
-use crate::app::shared::SharedState;
 
 pub struct Reloader {
     state: Arc<SharedState>,
@@ -151,9 +151,11 @@ impl Reloader {
                 if loaded.config.listeners.named != self.state.config.listeners.named
                     || loaded.config.listeners.proxy_protocol
                         != self.state.config.listeners.proxy_protocol
+                    || loaded.config.listeners.tls_passthrough
+                        != self.state.config.listeners.tls_passthrough
                 {
                     warn!(
-                        "configuration reload rejected: listener names and PROXY protocol require a restart"
+                        "configuration reload rejected: listener names, PROXY protocol and TLS passthrough require a restart"
                     );
                     self.state
                         .metrics

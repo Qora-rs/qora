@@ -285,6 +285,32 @@ impl Router {
         None
     }
 
+    /// True when `host` has an explicitly configured exact or wildcard rule
+    /// (the default `*` host does not count). Used by TLS passthrough to decide
+    /// whether Qora terminates TLS for the SNI name.
+    pub fn host_is_configured(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.');
+        if host.is_empty() {
+            return false;
+        }
+        let lower;
+        let host = if host_is_lowercase(host) {
+            host
+        } else {
+            lower = host.to_ascii_lowercase();
+            lower.as_str()
+        };
+        if self.exact_hosts.contains_key(host) {
+            return true;
+        }
+        self.wildcard_hosts.iter().any(|wildcard| {
+            let suffix = &*wildcard.suffix;
+            host.len() > suffix.len()
+                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+                && &host[host.len() - suffix.len()..] == suffix
+        })
+    }
+
     /// Number of distinct host rule sets, for startup diagnostics.
     pub fn host_count(&self) -> usize {
         self.exact_hosts.len()
@@ -303,5 +329,42 @@ mod tests {
         assert_eq!(strip_host_port("example.com:443"), "example.com");
         assert_eq!(strip_host_port("example.com"), "example.com");
         assert_eq!(strip_host_port("[::1]"), "[::1]");
+    }
+
+    #[test]
+    fn configured_hosts_exclude_default_route() {
+        let registry = crate::middleware::MiddlewareRegistry::default();
+        let options = crate::route::CompileOptions {
+            default_timeout: std::time::Duration::from_secs(5),
+            global_middlewares: Vec::new(),
+        };
+        let result = crate::route::compile(
+            &[
+                crate::config::RouteSpec {
+                    host: crate::config::HostList::One("app.example.com".into()),
+                    upstream: Some("http://127.0.0.1:1".into()),
+                    ..Default::default()
+                },
+                crate::config::RouteSpec {
+                    host: crate::config::HostList::One("*.wild.example.com".into()),
+                    upstream: Some("http://127.0.0.1:1".into()),
+                    ..Default::default()
+                },
+                crate::config::RouteSpec {
+                    upstream: Some("http://127.0.0.1:1".into()),
+                    ..Default::default()
+                },
+            ],
+            &registry,
+            options,
+        );
+        let router = result.router;
+        assert!(router.host_is_configured("app.example.com"));
+        assert!(router.host_is_configured("APP.example.com".to_ascii_lowercase().as_str()));
+        assert!(router.host_is_configured("a.wild.example.com"));
+        assert!(router.host_is_configured("deep.a.wild.example.com"));
+        assert!(!router.host_is_configured("legacy.example.org"));
+        assert!(!router.host_is_configured("app.example.com.evil"));
+        assert!(!router.host_is_configured(""));
     }
 }

@@ -13,6 +13,7 @@ pub(super) fn start_pingora(
     http_addrs: &[SocketAddr],
     https_addrs: &[SocketAddr],
     metrics_addr: Option<&SocketAddr>,
+    proxy_protocol: &std::collections::BTreeMap<SocketAddr, Vec<ipnet::IpNet>>,
 ) -> anyhow::Result<()> {
     let opt = Opt {
         daemon: false,
@@ -43,11 +44,9 @@ pub(super) fn start_pingora(
     use pingora::protocols::l4::stream::L4BufferSettings;
 
     let mut listeners = pingora::listeners::Listeners::new();
-    if !state.config.listeners.proxy_protocol.is_empty() {
+    if !proxy_protocol.is_empty() {
         listeners.set_pre_tls_callback(Arc::new(
-            crate::pingora_frontend::proxy_protocol::ProxyProtocol(
-                state.config.listeners.proxy_protocol.clone(),
-            ),
+            crate::pingora_frontend::proxy_protocol::ProxyProtocol(proxy_protocol.clone()),
         ));
     }
     // The HTTP/1 parser already buffers reads. Retain the transport write

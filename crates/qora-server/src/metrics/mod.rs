@@ -23,6 +23,7 @@ pub struct Metrics {
     pub upstream_errors: AtomicU64,
     pub reloads: AtomicU64,
     pub reload_errors: AtomicU64,
+    tls_passthrough: [AtomicU64; 4],
     requests: Box<[RequestShard]>,
 }
 
@@ -37,6 +38,7 @@ impl Metrics {
             upstream_errors: AtomicU64::default(),
             reloads: AtomicU64::default(),
             reload_errors: AtomicU64::default(),
+            tls_passthrough: Default::default(),
             requests: if enabled {
                 (0..SHARDS).map(|_| RequestShard::default()).collect()
             } else {
@@ -56,6 +58,12 @@ struct RequestMetrics {
 impl Metrics {
     pub fn enabled(&self) -> bool {
         !self.requests.is_empty()
+    }
+
+    /// Count one SNI passthrough decision: 0 local, 1 upstream, 2 reject, 3 error.
+    #[inline]
+    pub fn observe_tls_passthrough(&self, decision: usize) {
+        self.tls_passthrough[decision.min(3)].fetch_add(1, Relaxed);
     }
 
     #[inline]
@@ -120,6 +128,17 @@ impl Metrics {
                 body,
                 "# HELP qora_{name} {help}\n# TYPE qora_{name} counter\nqora_{name} {}",
                 counter.load(Relaxed)
+            );
+        }
+        body.push_str("# HELP qora_tls_passthrough_total TLS connections routed by SNI decision.\n# TYPE qora_tls_passthrough_total counter\n");
+        for (index, decision) in ["local", "upstream", "reject", "error"]
+            .into_iter()
+            .enumerate()
+        {
+            let _ = writeln!(
+                body,
+                "qora_tls_passthrough_total{{decision=\"{decision}\"}} {}",
+                self.tls_passthrough[index].load(Relaxed)
             );
         }
         body.push_str("# HELP qora_http_requests_total Completed HTTP requests by protocol and response class.\n# TYPE qora_http_requests_total counter\n");

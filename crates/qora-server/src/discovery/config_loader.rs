@@ -135,6 +135,39 @@ pub fn load_str(text: &str, source: Option<&str>) -> Result<LoadedConfig, Config
             route_errors.push(format!("named listener {name:?} must reference an existing nonzero bind and use a nonreserved name"));
         }
     }
+    let passthrough = &config.listeners.tls_passthrough;
+    if passthrough.enabled {
+        if config.listeners.https.is_empty() {
+            route_errors.push("listeners.tls_passthrough requires an HTTPS listener".into());
+        }
+        if !config.listeners.quic.is_empty() {
+            route_errors.push(
+                "listeners.tls_passthrough does not support QUIC listeners; set listeners.quic to []"
+                    .into(),
+            );
+        }
+        if !valid_host_port(&passthrough.upstream) {
+            route_errors.push(format!(
+                "listeners.tls_passthrough.upstream must be host:port (got {:?})",
+                passthrough.upstream
+            ));
+        }
+        if passthrough.hello_timeout_ms == 0 || passthrough.hello_timeout_ms > 60_000 {
+            route_errors.push("listeners.tls_passthrough.hello_timeout_ms must be 1–60000".into());
+        }
+        if config.listeners.proxy_protocol.keys().any(|address| {
+            config
+                .listeners
+                .https
+                .iter()
+                .any(|bind| bind.parse::<std::net::SocketAddr>() == Ok(*address))
+        }) {
+            route_errors.push(
+                "listeners.tls_passthrough cannot be combined with PROXY protocol on HTTPS binds"
+                    .into(),
+            );
+        }
+    }
     for route in &config.routes {
         if let Some(rules) = &route.rules {
             for name in &rules.entrypoints {
@@ -153,6 +186,24 @@ pub fn load_str(text: &str, source: Option<&str>) -> Result<LoadedConfig, Config
         config,
         route_errors,
     })
+}
+
+fn valid_host_port(value: &str) -> bool {
+    let (host, port) = match value.rsplit_once(':') {
+        Some(pair) => pair,
+        None => return false,
+    };
+    let host_ok = if host.starts_with('[') {
+        host.ends_with(']') && host.len() > 2 && host.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        !host.is_empty()
+            && !host.contains(':')
+            && !host.contains('/')
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.' || b == b'_')
+    };
+    host_ok && port.parse::<u16>().is_ok_and(|port| port > 0)
 }
 
 fn parse_routes(
@@ -252,6 +303,76 @@ routes:
         let loaded = load_str(yaml, None).unwrap();
         assert!(loaded.config.routes.is_empty());
         assert_eq!(loaded.route_errors.len(), 1);
+    }
+
+    #[test]
+    fn validates_tls_passthrough() {
+        let valid = r#"
+listeners:
+  http: ["127.0.0.1:80"]
+  https: ["127.0.0.1:443"]
+  tls_passthrough:
+    enabled: true
+    upstream: "backend.example:443"
+    unknown_sni: reject
+"#;
+        let loaded = load_str(valid, None).unwrap();
+        assert!(loaded.route_errors.is_empty(), "{:?}", loaded.route_errors);
+        let passthrough = &loaded.config.listeners.tls_passthrough;
+        assert!(passthrough.enabled);
+        assert_eq!(passthrough.upstream, "backend.example:443");
+        assert_eq!(
+            passthrough.unknown_sni,
+            qora_core::config::UnknownSni::Reject
+        );
+        assert_eq!(passthrough.hello_timeout_ms, 5_000);
+
+        let missing_https = r#"
+listeners:
+  https: []
+  tls_passthrough: {enabled: true, upstream: "backend.example:443"}
+"#;
+        let loaded = load_str(missing_https, None).unwrap();
+        assert!(loaded
+            .route_errors
+            .iter()
+            .any(|error| error.contains("requires an HTTPS listener")));
+
+        let with_quic = r#"
+listeners:
+  https: ["127.0.0.1:443"]
+  quic: ["127.0.0.1:443"]
+  tls_passthrough: {enabled: true, upstream: "backend.example:443"}
+"#;
+        let loaded = load_str(with_quic, None).unwrap();
+        assert!(loaded
+            .route_errors
+            .iter()
+            .any(|error| error.contains("does not support QUIC")));
+
+        let bad_upstream = r#"
+listeners:
+  https: ["127.0.0.1:443"]
+  tls_passthrough: {enabled: true, upstream: "https://backend.example"}
+"#;
+        let loaded = load_str(bad_upstream, None).unwrap();
+        assert!(loaded
+            .route_errors
+            .iter()
+            .any(|error| error.contains("must be host:port")));
+
+        let proxy_protocol = r#"
+listeners:
+  https: ["127.0.0.1:443"]
+  proxy_protocol:
+    "127.0.0.1:443": ["10.0.0.0/8"]
+  tls_passthrough: {enabled: true, upstream: "backend.example:443"}
+"#;
+        let loaded = load_str(proxy_protocol, None).unwrap();
+        assert!(loaded
+            .route_errors
+            .iter()
+            .any(|error| error.contains("PROXY protocol")));
     }
 
     #[test]

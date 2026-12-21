@@ -14,6 +14,7 @@ pub(super) struct Control {
     pub(super) docker_routes: Vec<RouteSpec>,
     pub(super) initial_hosts: Vec<String>,
     pub(super) quic_addrs: Vec<SocketAddr>,
+    pub(super) passthrough_binds: Vec<(std::net::TcpListener, SocketAddr)>,
 }
 
 impl Control {
@@ -38,6 +39,24 @@ impl Control {
             }
         };
         runtime.block_on(async move {
+            for (listener, internal) in self.passthrough_binds {
+                match tokio::net::TcpListener::from_std(listener) {
+                    Ok(listener) => {
+                        info!(
+                            "tls passthrough listening on {} → {}",
+                            listener.local_addr().map(|a| a.to_string()).unwrap_or_default(),
+                            internal
+                        );
+                        tokio::spawn(crate::app::tls_passthrough::serve(
+                            listener,
+                            internal,
+                            self.state.config.listeners.tls_passthrough.clone(),
+                            self.state.clone(),
+                        ));
+                    }
+                    Err(err) => warn!("tls passthrough listener failed: {err}"),
+                }
+            }
             let h3_shared = H3Shared::new(self.state.clone());
             tokio::spawn(crate::app::health::run(self.state.clone(), h3_shared.clone()));
             let mut endpoints = Vec::new();

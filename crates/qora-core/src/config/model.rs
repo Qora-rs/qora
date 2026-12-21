@@ -49,6 +49,39 @@ pub struct Listeners {
     pub named: std::collections::BTreeMap<String, NamedListener>,
     /// Require PROXY protocol on these TCP binds, accepting only listed peers.
     pub proxy_protocol: std::collections::BTreeMap<std::net::SocketAddr, Vec<ipnet::IpNet>>,
+    /// Tunnel raw TLS connections whose SNI is unknown to Qora.
+    pub tls_passthrough: TlsPassthrough,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownSni {
+    #[default]
+    Passthrough,
+    Reject,
+}
+
+/// SNI-based L4 passthrough for names Qora does not serve itself.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TlsPassthrough {
+    pub enabled: bool,
+    /// TCP upstream for unknown SNI, `host:port` (for example `backend.example:443`).
+    pub upstream: String,
+    pub unknown_sni: UnknownSni,
+    /// Time allowed for reading the ClientHello before dropping the connection.
+    pub hello_timeout_ms: u64,
+}
+
+impl Default for TlsPassthrough {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            upstream: String::new(),
+            unknown_sni: UnknownSni::Passthrough,
+            hello_timeout_ms: 5_000,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -66,6 +99,7 @@ impl Default for Listeners {
             quic: Vec::new(),
             named: Default::default(),
             proxy_protocol: Default::default(),
+            tls_passthrough: TlsPassthrough::default(),
         }
     }
 }

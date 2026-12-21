@@ -25,6 +25,9 @@ pub struct SharedState {
     /// HTTP-01 challenge tokens served on plain HTTP before routing.
     pub challenges: Arc<RwLock<HashMap<String, Arc<str>>>>,
     pub tls_challenges: Arc<CertStore>,
+    /// Internal TLS listener address → public HTTPS bind, used by SNI
+    /// passthrough so named listeners keep matching rules.
+    pub https_listener_aliases: HashMap<std::net::SocketAddr, std::net::SocketAddr>,
 }
 
 impl SharedState {
@@ -38,6 +41,11 @@ impl SharedState {
         entrypoint: qora_core::route::EntryPoint,
         local: std::net::SocketAddr,
     ) -> Option<&str> {
+        let local = self
+            .https_listener_aliases
+            .get(&local)
+            .copied()
+            .unwrap_or(local);
         self.config
             .listeners
             .named

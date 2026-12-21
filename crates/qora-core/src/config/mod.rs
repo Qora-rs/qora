@@ -10,5 +10,5 @@ pub use model::{
     DigestAuthSpec, DockerConfig, FileConfig, ForwardAuthSpec, HealthCheckSpec, HostList,
     HttpRedirect, Listeners, LoadBalance, LogConfig, MatchKind, MetricsConfig, MiddlewareSpec,
     PathRewrite, RouteRules, RouteSpec, RuntimeConfig, SelfSignedConfig, StickyCookieSpec,
-    TlsConfig, UpstreamTlsSpec,
+    TlsConfig, TlsPassthrough, UnknownSni, UpstreamTlsSpec,
 };
