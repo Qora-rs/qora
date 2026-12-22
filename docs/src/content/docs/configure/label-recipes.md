@@ -6,8 +6,10 @@ description: Configure Qora routing, rewrites, middleware, authentication and lo
 Put the `qora.*` labels on the **origin service**. In Docker Compose, use
 `services.<name>.labels`; in Swarm, use `services.<name>.deploy.labels`. The
 labels are strings, even for ports, booleans and limits. Route policies and
-middleware options use JSON strings. Qora reads the labels from running
-containers or Swarm services as they appear and disappear.
+middleware options use nested keys (`qora.rules.priority`, 
+`qora.middleware.cors.origins`); show booleans and numbers as quoted strings.
+Qora reads the labels from running containers or Swarm services as they appear
+and disappear.
 
 ## Run a complete label-only setup
 
@@ -101,11 +103,12 @@ labels:
   qora.host: app.example.com
   qora.path: /v1
   qora.port: "8080"
-  qora.rules: >-
-    {"priority":100,"entrypoints":["https","quic"],
-     "methods":["GET"],"headers":{"x-release":"preview"}}
-  qora.rewrite: >-
-    {"regex":"^/v1(/.*)?$","replacement":"/v2$$1"}
+  qora.rules.priority: "100"
+  qora.rules.entrypoints: https,quic
+  qora.rules.methods: GET
+  qora.rules.headers.x-release: preview
+  qora.rewrite.regex: "^/v1(/.*)?$"
+  qora.rewrite.replacement: "/v2$$1"
 ```
 
 `$$1` in a Compose file sends a literal `$1` to Qora. Qora then expands the
@@ -123,25 +126,31 @@ labels:
   qora.path: /legacy
   qora.port: "8080"
   qora.middlewares: redirect
-  qora.middleware.redirect: >-
-    {"regex":"^/legacy/(.*)$","location":"/docs/$$1","permanent":true}
+  qora.middleware.redirect.regex: "^/legacy/(.*)$"
+  qora.middleware.redirect.location: "/docs/$$1"
+  qora.middleware.redirect.permanent: "true"
 ```
 
 ## Publish two routes from one service
 
-`qora.routes` contains named objects with **unprefixed** label keys and string
-values. A named route inherits top-level labels and overrides them with its
-own values. To put an object-valued label inside a named route, encode its
-JSON as a string as shown for `health_check`.
+Use `qora.routes.<name>.<field>` for named routes. A named route inherits
+top-level labels and overrides the keys it repeats; nested fields use the same
+dotted form as top-level labels. Disable one route with
+`qora.routes.<name>.enabled: "false"`.
 
 ```yaml
 labels:
   qora.network: edge
   qora.timeout_ms: "5000"
-  qora.routes: >-
-    {"web":{"host":"app.example.com","port":"8080"},
-     "api":{"host":"api.example.com","port":"9000",
-            "health_check":"{\"path\":\"/health\",\"interval_ms\":1000,\"timeout_ms\":500}"}}
+
+  qora.routes.web.host: app.example.com
+  qora.routes.web.port: "8080"
+
+  qora.routes.api.host: api.example.com
+  qora.routes.api.port: "9000"
+  qora.routes.api.health_check.path: /health
+  qora.routes.api.health_check.interval_ms: "1000"
+  qora.routes.api.health_check.timeout_ms: "500"
 ```
 
 ## Set origin protocol, network and Host
@@ -185,12 +194,13 @@ labels:
   qora.host: api.example.com
   qora.port: "8080"
   qora.load_balance: adaptive
-  qora.health_check: >-
-    {"path":"/health","interval_ms":1000,"timeout_ms":500}
-  qora.sticky_cookie: >-
-    {"name":"api_backend","secure":true}
-  qora.circuit_breaker: >-
-    {"consecutive_failures":5,"open_ms":10000}
+  qora.health_check.path: /health
+  qora.health_check.interval_ms: "1000"
+  qora.health_check.timeout_ms: "500"
+  qora.sticky_cookie.name: api_backend
+  qora.sticky_cookie.secure: "true"
+  qora.circuit_breaker.consecutive_failures: "5"
+  qora.circuit_breaker.open_ms: "10000"
   qora.max_in_flight: "100"
 ```
 
@@ -200,22 +210,24 @@ the configured health path.
 
 ## Add request IDs, CORS, headers and rate limits
 
-Declare the chain in `qora.middlewares`. Use `qora.middleware.<name>` for JSON
-options. `compression` negotiates the response encoding with the client.
+Declare the chain in `qora.middlewares`. Use
+`qora.middleware.<name>.<option>` for options. `compression` negotiates the
+response encoding with the client.
 
 ```yaml
 labels:
   qora.host: api.example.com
   qora.port: "8080"
   qora.middlewares: request_id,cors,headers,rate_limit,compression
-  qora.middleware.cors: >-
-    {"origins":["https://app.example.com"],"credentials":true}
-  qora.middleware.headers: >-
-    {"response_set":{"X-Content-Type-Options":"nosniff"}}
-  qora.middleware.rate_limit: >-
-    {"rps":100,"burst":20,"per_ip":true}
-  qora.middleware.compression: >-
-    {"algorithms":["br","gzip"],"level":6,"min_size":1024}
+  qora.middleware.cors.origins: https://app.example.com
+  qora.middleware.cors.credentials: "true"
+  qora.middleware.headers.response_set.X-Content-Type-Options: nosniff
+  qora.middleware.rate_limit.rps: "100"
+  qora.middleware.rate_limit.burst: "20"
+  qora.middleware.rate_limit.per_ip: "true"
+  qora.middleware.compression.algorithms: br,gzip
+  qora.middleware.compression.level: "6"
+  qora.middleware.compression.min_size: "1024"
 ```
 
 ## Restrict access by client network and Basic Auth
@@ -228,9 +240,8 @@ address supplied by a trusted PROXY protocol hop.
 labels:
   qora.host: admin.example.com
   qora.port: "8080"
-  qora.access: >-
-    {"allowed_ips":["192.0.2.0/24","2001:db8::/32"],
-     "basic_users_file":"/etc/qora/admin.htpasswd"}
+  qora.access.allowed_ips: 192.0.2.0/24,2001:db8::/32
+  qora.access.basic_users_file: /etc/qora/admin.htpasswd
 ```
 
 For Digest authentication, use `digest` with `realm` and `users_file`
@@ -247,16 +258,16 @@ headers, such as `X-Auth-User`, come from the auth service.
 labels:
   qora.host: app.example.com
   qora.port: "8080"
-  qora.access: >-
-    {"forward_auth":{"url":"http://auth:8080/verify","timeout_ms":3000,
-     "response_headers":["X-Auth-User"]}}
+  qora.access.forward_auth.url: http://auth:8080/verify
+  qora.access.forward_auth.timeout_ms: "3000"
+  qora.access.forward_auth.response_headers: X-Auth-User
 ```
 
 ## Check a label change
 
 Run `docker compose config` to catch invalid Compose syntax, then run
 `docker compose up -d` to recreate services whose labels changed. Check
-Qora's logs for invalid JSON, missing networks and conflicting replica
+Qora's logs for invalid labels, missing networks and conflicting replica
 policies. Compare `/api/routes` with the expected backends and send a request
 with the configured Host. A route can be discovered even when Qora cannot
 connect to the selected origin.

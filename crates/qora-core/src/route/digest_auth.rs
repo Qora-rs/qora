@@ -120,7 +120,7 @@ impl DigestAccess {
         method: &Method,
         uri: &Uri,
         headers: &HeaderMap,
-    ) -> Result<(), ImmediateResponse> {
+    ) -> Result<(), Box<ImmediateResponse>> {
         if self.verify(method, uri, headers) {
             return Ok(());
         }
@@ -128,7 +128,7 @@ impl DigestAccess {
         nonce[..8].copy_from_slice(&seconds().to_be_bytes());
         ring::rand::SystemRandom::new()
             .fill(&mut nonce[8..NONCE_BYTES])
-            .map_err(|_| ImmediateResponse::new(StatusCode::SERVICE_UNAVAILABLE))?;
+            .map_err(|_| Box::new(ImmediateResponse::new(StatusCode::SERVICE_UNAVAILABLE)))?;
         let mac = hmac::sign(&self.key, &nonce[..NONCE_BYTES]);
         nonce[NONCE_BYTES..].copy_from_slice(mac.as_ref());
         let nonce = URL_SAFE_NO_PAD.encode(nonce);
@@ -141,7 +141,7 @@ impl DigestAccess {
             header::WWW_AUTHENTICATE,
             HeaderValue::from_str(&challenge).expect("validated Digest realm"),
         );
-        Err(response)
+        Err(Box::new(response))
     }
 
     fn verify(&self, method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {

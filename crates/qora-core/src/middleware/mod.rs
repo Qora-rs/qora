@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde_json::Value;
+use crate::config::ConfigValue;
 
 use crate::error::MiddlewareError;
 use crate::request::{Decision, RequestView, ResponseView};
@@ -36,7 +36,8 @@ pub trait Middleware: Send + Sync + 'static {
     fn on_response(&self, _resp: &mut ResponseView<'_>) {}
 }
 
-type Factory = Box<dyn Fn(&Value) -> Result<Arc<dyn Middleware>, MiddlewareError> + Send + Sync>;
+type Factory =
+    Box<dyn Fn(&ConfigValue) -> Result<Arc<dyn Middleware>, MiddlewareError> + Send + Sync>;
 
 /// Registry of middleware factories. `Default` includes the built-ins.
 pub struct MiddlewareRegistry {
@@ -82,14 +83,14 @@ impl MiddlewareRegistry {
 }
 
 /// Parse middleware options, mapping serde errors to [`MiddlewareError`].
-pub(crate) fn parse_options<T>(name: &str, options: &Value) -> Result<T, MiddlewareError>
+pub(crate) fn parse_options<T>(name: &str, options: &ConfigValue) -> Result<T, MiddlewareError>
 where
     T: serde::de::DeserializeOwned + Default,
 {
     if options.is_null() {
         return Ok(T::default());
     }
-    serde_json::from_value(options.clone()).map_err(|err| MiddlewareError::InvalidConfig {
+    T::deserialize(options.clone()).map_err(|err| MiddlewareError::InvalidConfig {
         name: name.to_string(),
         reason: err.to_string(),
     })

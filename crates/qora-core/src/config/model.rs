@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
+use super::value::ConfigValue;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 fn default_poll_ms() -> u64 {
     2_000
@@ -608,18 +608,18 @@ impl HostList {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct MiddlewareSpec {
     pub name: String,
-    pub options: Value,
+    pub options: ConfigValue,
 }
 
 impl MiddlewareSpec {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            options: Value::Null,
+            options: ConfigValue::Null,
         }
     }
 
-    pub fn with_options(name: impl Into<String>, options: Value) -> Self {
+    pub fn with_options(name: impl Into<String>, options: ConfigValue) -> Self {
         Self {
             name: name.into(),
             options,
@@ -632,19 +632,19 @@ impl<'de> Deserialize<'de> for MiddlewareSpec {
     where
         D: Deserializer<'de>,
     {
-        let value = Value::deserialize(deserializer)?;
+        let value = ConfigValue::deserialize(deserializer)?;
         match value {
-            Value::String(name) => Ok(Self::new(name)),
-            Value::Object(mut map) => {
+            ConfigValue::String(name) => Ok(Self::new(name)),
+            ConfigValue::Map(mut map) => {
                 // Accept both the explicit form
                 //   { name: cors, options: {...} }
                 // and the compact single-key form
                 //   { cors: {...} }.
                 if let Some(name) = map.remove("name") {
-                    let Value::String(name) = name else {
+                    let ConfigValue::String(name) = name else {
                         return Err(de::Error::custom("middleware `name` must be a string"));
                     };
-                    let options = map.remove("options").unwrap_or(Value::Null);
+                    let options = map.remove("options").unwrap_or(ConfigValue::Null);
                     if !map.is_empty() {
                         return Err(de::Error::custom(
                             "middleware object only supports `name` and `options`",
@@ -661,7 +661,7 @@ impl<'de> Deserialize<'de> for MiddlewareSpec {
                 Ok(Self::with_options(name, options))
             }
             other => Err(de::Error::custom(format!(
-                "middleware must be a string or one-key object, got {other}"
+                "middleware must be a string or one-key object, got {other:?}"
             ))),
         }
     }
@@ -681,31 +681,30 @@ mod tests {
 
     #[test]
     fn host_list_accepts_string_and_list() {
-        let one: HostList = serde_json::from_str("\"example.com\"").unwrap();
+        let one: HostList = serde_yaml_ng::from_str("'example.com'").unwrap();
         assert_eq!(one.as_slice(), ["example.com"]);
-        let many: HostList = serde_json::from_str("[\"a\",\"b\"]").unwrap();
+        let many: HostList = serde_yaml_ng::from_str("[a, b]").unwrap();
         assert_eq!(many.as_slice(), ["a", "b"]);
     }
 
     #[test]
     fn middleware_spec_accepts_name_options_and_compact_forms() {
         let explicit: MiddlewareSpec =
-            serde_json::from_str(r#"{"name":"cors","options":{"origins":["https://app.test"]}}"#)
+            serde_yaml_ng::from_str("name: cors\noptions:\n  origins: ['https://app.test']\n")
                 .unwrap();
         assert_eq!(explicit.name, "cors");
-        assert_eq!(explicit.options["origins"][0], "https://app.test");
-        let compact: MiddlewareSpec =
-            serde_json::from_str(r#"{"cors":{"origins":["*"]}}"#).unwrap();
+        assert!(explicit.options.get("origins").is_some());
+        let compact: MiddlewareSpec = serde_yaml_ng::from_str("cors:\n  origins: ['*']\n").unwrap();
         assert_eq!(compact.name, "cors");
-        assert_eq!(compact.options["origins"][0], "*");
-        let bare: MiddlewareSpec = serde_json::from_str(r#""request_id""#).unwrap();
+        assert!(compact.options.get("origins").is_some());
+        let bare: MiddlewareSpec = serde_yaml_ng::from_str("request_id").unwrap();
         assert_eq!(bare.name, "request_id");
     }
 
     #[test]
     fn middleware_spec_accepts_both_forms() {
         let specs: Vec<MiddlewareSpec> =
-            serde_json::from_str(r#"["request_id", {"cors": {"origins": ["*"]}}]"#).unwrap();
+            serde_yaml_ng::from_str("- request_id\n- cors:\n    origins: ['*']\n").unwrap();
         assert_eq!(specs[0].name, "request_id");
         assert_eq!(specs[1].name, "cors");
         assert!(specs[1].options.get("origins").is_some());

@@ -122,8 +122,7 @@ async fn main() -> anyhow::Result<()> {
             .connect(connect_addr, &host)?
             .await
             .context("quic connect")?;
-        let (driver, send_request) =
-            h3::client::new(h3_quinn::Connection::new(connection)).await?;
+        let (driver, send_request) = h3::client::new(h3_quinn::Connection::new(connection)).await?;
         drivers.push(tokio::spawn(async move {
             let mut driver = driver;
             let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;

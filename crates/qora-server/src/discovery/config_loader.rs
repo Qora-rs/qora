@@ -386,4 +386,77 @@ listeners:
         assert_eq!(addrs.len(), 2);
         assert_eq!(errors.len(), 1);
     }
+    #[test]
+    fn nested_yaml_middleware_options_are_parsed_without_json() {
+        let yaml = r#"
+middlewares:
+  - cors:
+      origins: [https://app.test]
+      credentials: true
+routes:
+  - host: app.test
+    path: /
+    upstream: http://127.0.0.1:1
+    middlewares:
+      - request_id
+      - rate_limit:
+          rps: 5
+          per_ip: true
+      - compression:
+          enabled: false
+"#;
+        let loaded = load_str(yaml, None).unwrap();
+        assert!(loaded.route_errors.is_empty(), "{:?}", loaded.route_errors);
+        assert_eq!(loaded.config.middlewares.len(), 1);
+        assert_eq!(loaded.config.middlewares[0].name, "cors");
+        let route = &loaded.config.routes[0];
+        assert_eq!(route.middlewares.len(), 3);
+        assert_eq!(route.middlewares[1].name, "rate_limit");
+        assert_eq!(
+            route.middlewares[1]
+                .options
+                .get("rps")
+                .and_then(qora_core::config::ConfigValue::as_u64),
+            Some(5)
+        );
+        assert_eq!(
+            route.middlewares[1]
+                .options
+                .get("per_ip")
+                .and_then(qora_core::config::ConfigValue::as_bool),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn nested_route_fields_are_parsed_from_yaml() {
+        let yaml = r#"
+routes:
+  - host: app.test
+    path: /
+    upstream: http://127.0.0.1:1
+    rules:
+      priority: 15
+      methods: [GET, POST]
+      headers:
+        X-Env: prod
+    health_check:
+      path: /ready
+      interval_ms: 1000
+      timeout_ms: 500
+    access:
+      allowed_ips: [127.0.0.1/32]
+    rewrite:
+      regex: "^/old/(.*)$"
+      replacement: "/new/$1"
+"#;
+        let loaded = load_str(yaml, None).unwrap();
+        assert!(loaded.route_errors.is_empty(), "{:?}", loaded.route_errors);
+        let route = &loaded.config.routes[0];
+        assert_eq!(route.rules.as_ref().unwrap().priority, 15);
+        assert_eq!(route.rules.as_ref().unwrap().methods, ["GET", "POST"]);
+        assert_eq!(route.health_check.as_ref().unwrap().path, "/ready");
+        assert_eq!(route.access.as_ref().unwrap().allowed_ips.len(), 1);
+        assert_eq!(route.rewrite.as_ref().unwrap().replacement, "/new/$1");
+    }
 }

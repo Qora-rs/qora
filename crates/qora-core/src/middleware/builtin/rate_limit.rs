@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use http::{HeaderValue, StatusCode};
 use serde::Deserialize;
-use serde_json::Value;
 
+use crate::config::ConfigValue;
 use crate::error::MiddlewareError;
 use crate::middleware::{parse_options, Middleware};
 use crate::request::{Decision, ImmediateResponse, RequestView};
@@ -33,13 +33,15 @@ impl Default for Options {
     }
 }
 
+type PerIpWindows = Mutex<(u64, HashMap<IpAddr, (u64, u64)>)>;
+
 pub struct RateLimit {
     limit: u64,
     per_ip: bool,
     window: AtomicU64,
     used: AtomicU64,
     /// (second of the last prune, per-IP (window, count)).
-    per_ip_windows: Mutex<(u64, HashMap<IpAddr, (u64, u64)>)>,
+    per_ip_windows: PerIpWindows,
 }
 
 impl Middleware for RateLimit {
@@ -103,7 +105,7 @@ impl RateLimit {
     }
 }
 
-pub fn build(options: &Value) -> Result<Arc<dyn Middleware>, MiddlewareError> {
+pub fn build(options: &ConfigValue) -> Result<Arc<dyn Middleware>, MiddlewareError> {
     let opts: Options = parse_options("rate_limit", options)?;
     if opts.rps == 0 {
         return Err(MiddlewareError::InvalidConfig {

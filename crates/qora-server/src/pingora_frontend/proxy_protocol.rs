@@ -117,10 +117,10 @@ async fn read_v1(stream: &mut Stream) -> io::Result<Option<SocketAddr>> {
         let target: IpAddr = next_field(&mut fields)?;
         let port = next_field(&mut fields)?;
         let _: u16 = next_field(&mut fields)?;
-        let family_ok = match (family, source, target) {
-            ("TCP4", IpAddr::V4(_), IpAddr::V4(_)) | ("TCP6", IpAddr::V6(_), IpAddr::V6(_)) => true,
-            _ => false,
-        };
+        let family_ok = matches!(
+            (family, source, target),
+            ("TCP4", IpAddr::V4(_), IpAddr::V4(_)) | ("TCP6", IpAddr::V6(_), IpAddr::V6(_))
+        );
         if !family_ok || fields.next().is_some() {
             return Err(invalid());
         }

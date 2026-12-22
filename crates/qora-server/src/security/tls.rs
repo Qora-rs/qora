@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
+use pingora::listeners::tls::TlsSettings;
 use qora_core::cert::CertStore;
 use qora_core::config::{AcmeChallenge, TlsConfig};
-use pingora::listeners::tls::TlsSettings;
 use rustls::server::danger::ClientCertVerifier;
 use rustls::server::{ClientHello, ResolvesServerCert, WebPkiClientVerifier};
 use rustls::sign::CertifiedKey;

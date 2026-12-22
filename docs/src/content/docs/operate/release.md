@@ -13,7 +13,7 @@ without pushing it. Set the optional repository variable
 `<repository-owner>/qora` with the owner lowercased for Docker Hub.
 
 The default branch publishes `latest` and a tag based on the workspace version
-in `Cargo.toml` (for example, `v0.1.0`). Builds from git tags matching `v*` use
+in `Cargo.toml` (for example, `v0.2.0`). Builds from git tags matching `v*` use
 the git tag. Update the workspace version for each release. For an exact
 rollback target, pin the image digest, since builds of the same workspace
 version can update its tag.

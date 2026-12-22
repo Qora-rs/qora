@@ -12,12 +12,12 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use qora_core::route::UpstreamTls;
 use http_body_util::combinators::UnsyncBoxBody;
 use hyper_rustls::{ConfigBuilderExt, HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
+use qora_core::route::UpstreamTls;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
@@ -27,12 +27,13 @@ use crate::app::shared::SharedState;
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type H3Client = Client<HttpConnector, UnsyncBoxBody<Bytes, BoxError>>;
 pub type H3TlsClient = Client<HttpsConnector<HttpConnector>, UnsyncBoxBody<Bytes, BoxError>>;
+type TlsClientCache = Mutex<HashMap<Arc<str>, (UpstreamTls, Arc<H3TlsClient>)>>;
 
 pub struct H3Shared {
     pub state: Arc<SharedState>,
     pub client: H3Client,
     pub h2c_client: H3Client,
-    tls_clients: Mutex<HashMap<Arc<str>, (UpstreamTls, Arc<H3TlsClient>)>>,
+    tls_clients: TlsClientCache,
 }
 
 impl H3Shared {
@@ -220,8 +221,10 @@ pub fn start(
 ) -> anyhow::Result<Vec<quinn::Endpoint>> {
     let runtime = quinn::default_runtime().ok_or_else(|| anyhow::anyhow!("no tokio runtime"))?;
     // One config for every endpoint so TLS tickets resume on any of them.
-    let config =
-        crate::security::tls::quic_server_config(shared.state.certs.clone(), &shared.state.config.tls)?;
+    let config = crate::security::tls::quic_server_config(
+        shared.state.certs.clone(),
+        &shared.state.config.tls,
+    )?;
     let mut endpoints = Vec::with_capacity(count.max(1));
     for _ in 0..count.max(1) {
         let config = config.clone();

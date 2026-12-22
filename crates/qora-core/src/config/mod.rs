@@ -4,6 +4,7 @@
 //! this module is touched per request except through immutable compiled routes.
 
 mod model;
+pub mod value;
 
 pub use model::{
     parse_bool, AccessSpec, AcmeChallenge, AcmeConfig, CertSpec, CircuitBreakerSpec,
@@ -12,3 +13,4 @@ pub use model::{
     PathRewrite, RouteRules, RouteSpec, RuntimeConfig, SelfSignedConfig, StickyCookieSpec,
     TlsConfig, TlsPassthrough, UnknownSni, UpstreamTlsSpec,
 };
+pub use value::{from_value, ConfigValue, ConfigValueError};

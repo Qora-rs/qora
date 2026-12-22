@@ -1,9 +1,9 @@
 //! Header adapters bridging Pingora's case-preserving headers to the
 //! transport-neutral middleware interface.
 
-use qora_core::{HeaderView, HeaderViewMut};
 use http::{HeaderName, HeaderValue};
 use pingora::http::{RequestHeader, ResponseHeader};
+use qora_core::{HeaderView, HeaderViewMut};
 
 pub struct PingoraRequestHeaders<'a>(pub &'a mut RequestHeader);
 

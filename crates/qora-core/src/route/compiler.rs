@@ -719,13 +719,16 @@ mod tests {
         let mut override_route = spec("b.test", "/", "http://127.0.0.1:2");
         override_route.middlewares = vec![MiddlewareSpec::with_options(
             "rate_limit",
-            serde_json::json!({ "rps": 10_000 }),
+            crate::config::ConfigValue::map([("rps", 10_000u64.into())]),
         )];
         let specs = vec![spec("a.test", "/", "http://127.0.0.1:1"), override_route];
         let options = CompileOptions {
             global_middlewares: vec![
                 MiddlewareSpec::new("request_id"),
-                MiddlewareSpec::with_options("rate_limit", serde_json::json!({ "rps": 5 })),
+                MiddlewareSpec::with_options(
+                    "rate_limit",
+                    crate::config::ConfigValue::map([("rps", 5u64.into())]),
+                ),
             ],
             ..CompileOptions::default()
         };
@@ -750,13 +753,16 @@ mod tests {
         let mut plain = spec("plain.test", "/", "http://127.0.0.1:1");
         plain.middlewares = vec![MiddlewareSpec::with_options(
             "compression",
-            serde_json::json!({ "enabled": false }),
+            crate::config::ConfigValue::map([("enabled", false.into())]),
         )];
         let specs = vec![spec("compressed.test", "/", "http://127.0.0.1:2"), plain];
         let options = CompileOptions {
             global_middlewares: vec![MiddlewareSpec::with_options(
                 "compression",
-                serde_json::json!({ "level": 5, "algorithms": ["gzip"] }),
+                crate::config::ConfigValue::map([
+                    ("level", 5u64.into()),
+                    ("algorithms", "gzip".into()),
+                ]),
             )],
             ..CompileOptions::default()
         };

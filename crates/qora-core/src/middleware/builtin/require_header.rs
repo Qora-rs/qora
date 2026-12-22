@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use http::{HeaderName, HeaderValue, StatusCode};
 use serde::Deserialize;
-use serde_json::Value;
 
+use crate::config::ConfigValue;
 use crate::error::MiddlewareError;
 use crate::middleware::{parse_options, Middleware};
 use crate::request::{Decision, ImmediateResponse, RequestView};
@@ -36,7 +36,7 @@ impl Middleware for RequireHeader {
     }
 }
 
-pub fn build(options: &Value) -> Result<Arc<dyn Middleware>, MiddlewareError> {
+pub fn build(options: &ConfigValue) -> Result<Arc<dyn Middleware>, MiddlewareError> {
     let opts: Options = parse_options("require_header", options)?;
     let name = HeaderName::from_bytes(opts.name.as_bytes()).map_err(|err| {
         MiddlewareError::InvalidConfig {
@@ -73,8 +73,11 @@ mod tests {
 
     #[test]
     fn allows_exact_value_and_rejects_others() {
-        let middleware =
-            build(&serde_json::json!({"name": "X-Internal-Key", "value": "test-key"})).unwrap();
+        let middleware = build(&ConfigValue::map([
+            ("name", "X-Internal-Key".into()),
+            ("value", "test-key".into()),
+        ]))
+        .unwrap();
         let method = http::Method::GET;
         let mut headers = HeaderMap::new();
         headers.insert("x-internal-key", HeaderValue::from_static("test-key"));

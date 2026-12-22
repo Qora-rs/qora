@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use http::{HeaderName, HeaderValue};
 use serde::Deserialize;
-use serde_json::Value;
 
+use crate::config::ConfigValue;
 use crate::error::MiddlewareError;
 use crate::middleware::{parse_options, Middleware};
 use crate::request::{Decision, RequestView};
@@ -61,7 +61,7 @@ impl RequestId {
     }
 }
 
-pub fn build(options: &Value) -> Result<Arc<dyn Middleware>, MiddlewareError> {
+pub fn build(options: &ConfigValue) -> Result<Arc<dyn Middleware>, MiddlewareError> {
     let opts: Options = parse_options("request_id", options)?;
     let header = HeaderName::from_bytes(opts.header.as_bytes()).map_err(|err| {
         MiddlewareError::InvalidConfig {

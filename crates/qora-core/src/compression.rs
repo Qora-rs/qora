@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::ConfigValue;
+
 /// Supported response encodings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -75,11 +77,11 @@ impl CompressionPolicy {
 }
 
 /// Parse and validate middleware options. `Ok(None)` means explicitly disabled.
-pub fn parse_policy(options: &serde_json::Value) -> Result<Option<CompressionPolicy>, String> {
+pub fn parse_policy(options: &ConfigValue) -> Result<Option<CompressionPolicy>, String> {
     let opts: CompressionOptions = if options.is_null() {
         CompressionOptions::default()
     } else {
-        serde_json::from_value(options.clone()).map_err(|err| err.to_string())?
+        CompressionOptions::deserialize(options.clone()).map_err(|err| err.to_string())?
     };
     if !opts.enabled {
         return Ok(None);
@@ -109,17 +111,21 @@ mod tests {
 
     #[test]
     fn parses_defaults_and_disabled() {
-        let policy = parse_policy(&serde_json::Value::Null).unwrap().unwrap();
+        let policy = parse_policy(&ConfigValue::Null).unwrap().unwrap();
         assert_eq!(policy.level, 6);
         assert!(policy.allows(CompressionAlgorithm::Gzip));
-        assert!(parse_policy(&serde_json::json!({ "enabled": false }))
+        assert!(parse_policy(&ConfigValue::map([("enabled", false.into())]))
             .unwrap()
             .is_none());
     }
 
     #[test]
     fn rejects_invalid_level_and_empty_algorithms() {
-        assert!(parse_policy(&serde_json::json!({ "level": 0 })).is_err());
-        assert!(parse_policy(&serde_json::json!({ "algorithms": [] })).is_err());
+        assert!(parse_policy(&ConfigValue::map([("level", 0u64.into())])).is_err());
+        assert!(parse_policy(&ConfigValue::map([(
+            "algorithms",
+            ConfigValue::Seq(vec![])
+        )]))
+        .is_err());
     }
 }

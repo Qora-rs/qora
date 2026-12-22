@@ -3,8 +3,8 @@ use std::sync::Arc;
 use http::{header, HeaderValue, Method, StatusCode, Uri};
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::Value;
 
+use crate::config::ConfigValue;
 use crate::error::MiddlewareError;
 use crate::middleware::{parse_options, Middleware};
 use crate::request::{Decision, ImmediateResponse, RequestView};
@@ -23,7 +23,7 @@ struct Redirect {
     permanent: bool,
 }
 
-pub fn build(options: &Value) -> Result<Arc<dyn Middleware>, MiddlewareError> {
+pub fn build(options: &ConfigValue) -> Result<Arc<dyn Middleware>, MiddlewareError> {
     let options: Options = parse_options("redirect", options)?;
     let invalid = |reason| MiddlewareError::InvalidConfig {
         name: "redirect".into(),

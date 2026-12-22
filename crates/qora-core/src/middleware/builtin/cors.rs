@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use serde::Deserialize;
-use serde_json::Value;
 
+use crate::config::ConfigValue;
 use crate::error::MiddlewareError;
 use crate::middleware::{parse_options, Middleware};
 use crate::request::{Decision, HeaderViewMut, ImmediateResponse, RequestView, ResponseView};
@@ -178,7 +178,7 @@ fn append_vary_headers(headers: &mut dyn HeaderViewMut) {
     }
 }
 
-pub fn build(options: &Value) -> Result<Arc<dyn Middleware>, MiddlewareError> {
+pub fn build(options: &ConfigValue) -> Result<Arc<dyn Middleware>, MiddlewareError> {
     let opts: Options = parse_options("cors", options)?;
     let (origins, allow_wildcard) = if opts.origins.iter().any(|o| o == "*") {
         (None, true)

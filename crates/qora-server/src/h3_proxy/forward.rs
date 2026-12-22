@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use bytes::{Buf, Bytes};
 use futures_util::stream;
-use qora_core::request::{Decision, ImmediateResponse, Protocol, RequestView, ResponseView};
 use http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode, Uri, Version};
 use http_body_util::{BodyExt, StreamBody};
 use log::warn;
+use qora_core::request::{Decision, ImmediateResponse, Protocol, RequestView, ResponseView};
 
 use super::server::H3Stream;
 use super::{BoxError, H3Shared};
@@ -85,7 +85,7 @@ pub async fn handle(
             Ok(auth) => auth,
             Err(response) => {
                 hit.status = response.status.as_u16();
-                return send_immediate(&mut send, response).await;
+                return send_immediate(&mut send, *response).await;
             }
         };
         if auth.remove_credentials {
@@ -202,7 +202,8 @@ pub async fn handle(
         )
         .await;
     };
-    let mut sticky_cookie = crate::policy::request_policy::sticky_response(&route, index, &parts.headers);
+    let mut sticky_cookie =
+        crate::policy::request_policy::sticky_response(&route, index, &parts.headers);
     if !route.pass_host_header {
         parts
             .headers
@@ -280,8 +281,11 @@ pub async fn handle(
                         HeaderValue::from_str(&retry_endpoint.authority)?,
                     );
                 }
-                let cookie =
-                    crate::policy::request_policy::sticky_response(&route, retry_index, request.headers());
+                let cookie = crate::policy::request_policy::sticky_response(
+                    &route,
+                    retry_index,
+                    request.headers(),
+                );
                 Ok::<_, anyhow::Error>((retry_index, request, cookie))
             })
             .transpose()?

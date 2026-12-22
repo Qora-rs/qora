@@ -1,9 +1,9 @@
 use bytes::Bytes;
-use qora_core::ImmediateResponse;
 use http::{header, HeaderValue, StatusCode};
 use pingora::http::ResponseHeader;
 use pingora::proxy::Session;
 use pingora::Result;
+use qora_core::ImmediateResponse;
 
 /// Send a middleware/short-circuit response.
 pub async fn send(session: &mut Session, response: ImmediateResponse) -> Result<()> {

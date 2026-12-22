@@ -8,13 +8,13 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use qora_core::cert::CertStore;
-use qora_core::config::{AcmeChallenge, AcmeConfig};
 use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, NewAccount,
     NewOrder, OrderStatus, RetryPolicy,
 };
 use log::{info, warn};
+use qora_core::cert::CertStore;
+use qora_core::config::{AcmeChallenge, AcmeConfig};
 use tokio::sync::mpsc;
 
 pub type Challenges = Arc<RwLock<HashMap<String, Arc<str>>>>;

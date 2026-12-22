@@ -4,7 +4,6 @@
 //! skip this module entirely, so the optional feature has no hot-path cost for
 //! routes that do not enable it.
 
-use qora_core::compression::{CompressionAlgorithm as PolicyAlgorithm, CompressionPolicy};
 use http::header::{
     ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
     TRAILER,
@@ -14,6 +13,7 @@ use pingora::http::RequestHeader;
 use pingora::protocols::http::compression::{
     Algorithm as PingoraAlgorithm, ResponseCompressionCtx,
 };
+use qora_core::compression::{CompressionAlgorithm as PolicyAlgorithm, CompressionPolicy};
 
 /// Build a per-response compression context from the route policy and the
 /// client's `Accept-Encoding`.
@@ -194,20 +194,26 @@ mod tests {
     use super::*;
     use qora_core::compression::parse_policy;
 
-    fn make_policy(json: serde_json::Value) -> CompressionPolicy {
-        parse_policy(&json).unwrap().unwrap()
+    fn make_policy(value: qora_core::config::ConfigValue) -> CompressionPolicy {
+        parse_policy(&value).unwrap().unwrap()
     }
 
     #[test]
     fn filters_client_encodings_by_policy() {
-        let policy = make_policy(serde_json::json!({ "algorithms": ["gzip", "br"] }));
+        let policy = make_policy(qora_core::config::ConfigValue::map([(
+            "algorithms",
+            "gzip,br".into(),
+        )]));
         let value = HeaderValue::from_static("deflate, gzip, br");
         assert_eq!(
             filter_accept_encoding(&value, &policy).as_deref(),
             Some("gzip, br")
         );
 
-        let gzip_only = make_policy(serde_json::json!({ "algorithms": ["gzip"] }));
+        let gzip_only = make_policy(qora_core::config::ConfigValue::map([(
+            "algorithms",
+            "gzip".into(),
+        )]));
         assert_eq!(
             filter_accept_encoding(&HeaderValue::from_static("br, gzip"), &gzip_only).as_deref(),
             Some("gzip")
@@ -216,7 +222,10 @@ mod tests {
 
     #[test]
     fn honors_wildcard_and_zero_quality() {
-        let policy = make_policy(serde_json::json!({ "algorithms": ["br", "gzip"] }));
+        let policy = make_policy(qora_core::config::ConfigValue::map([(
+            "algorithms",
+            "br,gzip".into(),
+        )]));
         assert_eq!(
             filter_accept_encoding(&HeaderValue::from_static("*"), &policy).as_deref(),
             Some("br, gzip")
@@ -231,7 +240,10 @@ mod tests {
 
     #[test]
     fn response_eligibility_checks_size_headers_and_method() {
-        let policy = make_policy(serde_json::json!({ "min_size": 1024 }));
+        let policy = make_policy(qora_core::config::ConfigValue::map([(
+            "min_size",
+            1024u64.into(),
+        )]));
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_LENGTH, HeaderValue::from_static("2048"));
         assert!(response_eligible(

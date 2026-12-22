@@ -56,9 +56,18 @@ mod tests {
     #[test]
     fn request_rules() {
         assert!(request_cacheable(&Method::GET, &map(&[])));
-        assert!(request_cacheable(&Method::GET, &map(&[("content-length", "0")])));
-        assert!(!request_cacheable(&Method::GET, &map(&[("content-length", "5")])));
-        assert!(!request_cacheable(&Method::GET, &map(&[("transfer-encoding", "chunked")])));
+        assert!(request_cacheable(
+            &Method::GET,
+            &map(&[("content-length", "0")])
+        ));
+        assert!(!request_cacheable(
+            &Method::GET,
+            &map(&[("content-length", "5")])
+        ));
+        assert!(!request_cacheable(
+            &Method::GET,
+            &map(&[("transfer-encoding", "chunked")])
+        ));
         assert!(!request_cacheable(&Method::POST, &map(&[])));
     }
 

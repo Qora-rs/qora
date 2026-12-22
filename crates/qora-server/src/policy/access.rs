@@ -3,13 +3,13 @@ use std::sync::OnceLock;
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use bytes::Bytes;
-use qora_core::route::{Access, ForwardAuth};
-use qora_core::ImmediateResponse;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
 use http_body_util::Empty;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::TokioExecutor;
+use qora_core::route::{Access, ForwardAuth};
+use qora_core::ImmediateResponse;
 use tokio::sync::Semaphore;
 
 type AuthClient = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
@@ -28,14 +28,14 @@ pub async fn authorize(
     uri: &Uri,
     headers: &HeaderMap,
     https: bool,
-) -> Result<AuthHeaders, ImmediateResponse> {
+) -> Result<AuthHeaders, Box<ImmediateResponse>> {
     if !policy.allowed_ips.is_empty()
         && !policy
             .allowed_ips
             .iter()
             .any(|network| network.contains(&peer))
     {
-        return Err(ImmediateResponse::new(StatusCode::FORBIDDEN));
+        return Err(Box::new(ImmediateResponse::new(StatusCode::FORBIDDEN)));
     }
     if let Some(users) = &policy.basic {
         let unauthorized = || {
@@ -44,13 +44,13 @@ pub async fn authorize(
                 header::WWW_AUTHENTICATE,
                 HeaderValue::from_static("Basic realm=\"qora\", charset=\"UTF-8\""),
             );
-            response
+            Box::new(response)
         };
         let (user, password) = credentials(headers).ok_or_else(unauthorized)?;
         let hash = users.get(user.as_str()).ok_or_else(unauthorized)?.clone();
         let permit = PASSWORD_WORKERS
             .try_acquire()
-            .map_err(|_| ImmediateResponse::new(StatusCode::SERVICE_UNAVAILABLE))?;
+            .map_err(|_| Box::new(ImmediateResponse::new(StatusCode::SERVICE_UNAVAILABLE)))?;
         // A cancelled request must still hold its permit until bcrypt finishes.
         let valid = tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -96,8 +96,8 @@ async fn check_forward(
     uri: &Uri,
     headers: &HeaderMap,
     https: bool,
-) -> Result<Vec<(HeaderName, Option<HeaderValue>)>, ImmediateResponse> {
-    let unavailable = || ImmediateResponse::new(StatusCode::BAD_GATEWAY);
+) -> Result<Vec<(HeaderName, Option<HeaderValue>)>, Box<ImmediateResponse>> {
+    let unavailable = || Box::new(ImmediateResponse::new(StatusCode::BAD_GATEWAY));
     let client = AUTH_CLIENT
         .get_or_init(|| {
             let connector = HttpsConnectorBuilder::new()
@@ -172,7 +172,7 @@ async fn check_forward(
             denied.headers.append(name.clone(), value.clone());
         }
     }
-    Err(denied)
+    Err(Box::new(denied))
 }
 
 #[cfg(test)]

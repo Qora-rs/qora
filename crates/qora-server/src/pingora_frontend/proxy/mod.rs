@@ -267,7 +267,7 @@ impl ProxyHttp for QoraProxy {
             {
                 Ok(auth) => auth,
                 Err(response) => {
-                    respond::send(session, response).await?;
+                    respond::send(session, *response).await?;
                     return Ok(true);
                 }
             };

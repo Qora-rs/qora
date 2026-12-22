@@ -63,7 +63,10 @@ mod tests {
     #[tokio::test]
     async fn literals_skip_the_resolver() {
         let resolver = Resolver::default();
-        let v4 = resolver.resolve("127.0.0.1:9", "127.0.0.1", 9).await.unwrap();
+        let v4 = resolver
+            .resolve("127.0.0.1:9", "127.0.0.1", 9)
+            .await
+            .unwrap();
         assert_eq!(v4, "127.0.0.1:9".parse().unwrap());
         let v6 = resolver.resolve("[::1]:9", "[::1]", 9).await.unwrap();
         assert_eq!(v6, "[::1]:9".parse().unwrap());
@@ -73,7 +76,10 @@ mod tests {
     #[tokio::test]
     async fn hostnames_are_cached_and_failures_are_errors() {
         let resolver = Resolver::default();
-        let addr = resolver.resolve("localhost:80", "localhost", 80).await.unwrap();
+        let addr = resolver
+            .resolve("localhost:80", "localhost", 80)
+            .await
+            .unwrap();
         assert_eq!(addr.port(), 80);
         assert!(addr.is_ipv4());
         assert!(resolver.cache.read().unwrap().contains_key("localhost:80"));

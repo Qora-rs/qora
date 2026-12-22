@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use log::{debug, warn};
 use qora_core::cert::{load_certified_key_files, write_self_signed, CertMap, CertStore};
 use qora_core::config::TlsConfig;
-use log::{debug, warn};
 
 pub struct CertBuild {
     pub map: CertMap,
