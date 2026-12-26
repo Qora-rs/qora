@@ -1,0 +1,7 @@
+syntax = "proto3";
+package qora.v1;
+
+message Envelope { bytes json = 1; }
+service Middleware {
+  rpc Invoke(Envelope) returns (Envelope);
+}

@@ -4,16 +4,27 @@ use std::sync::Arc;
 
 use bytes::{Buf, Bytes};
 use futures_util::stream;
-use http::{header, HeaderMap, HeaderValue, Request, Response, StatusCode, Uri, Version};
+use http::{
+    header, HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri, Version,
+};
 use http_body_util::{BodyExt, StreamBody};
 use log::warn;
 use qora_core::request::{Decision, ImmediateResponse, Protocol, RequestView, ResponseView};
 
 use super::server::H3Stream;
 use super::{BoxError, H3Shared};
+use crate::policy::request_policy::{
+    X_FORWARDED_FOR, X_FORWARDED_HOST, X_FORWARDED_PREFIX, X_FORWARDED_PROTO, X_REPLACED_PATH,
+};
 
 type H3Send = h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>;
 type H3Recv = h3::server::RequestStream<h3_quinn::RecvStream, Bytes>;
+
+#[derive(Clone)]
+pub(super) struct Forwarding {
+    pub trusted: bool,
+    pub address: HeaderValue,
+}
 
 pub async fn handle(
     request: Request<()>,
@@ -21,6 +32,7 @@ pub async fn handle(
     peer: std::net::SocketAddr,
     local: std::net::SocketAddr,
     shared: Arc<H3Shared>,
+    forwarding: Option<Forwarding>,
 ) -> anyhow::Result<()> {
     let (mut send, recv) = stream.split();
     let mut hit = RequestMetrics {
@@ -31,115 +43,153 @@ pub async fn handle(
         upstream_success: None,
     };
 
-    let route = {
-        let host = request
-            .headers()
-            .get(header::HOST)
-            .and_then(|value| value.to_str().ok())
-            .or_else(|| request.uri().authority().map(|authority| authority.host()));
-        let entry = qora_core::route::EntryPoint::Quic;
-        shared.state.router().resolve_request(
-            host,
-            request.uri(),
-            request.method(),
-            request.headers(),
-            entry,
-            shared.state.listener_name(entry, local),
-        )
-    };
-    let Some(route) = route else {
-        shared
-            .state
-            .metrics
-            .no_route
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        hit.status = 404;
-        return send_plain(&mut send, StatusCode::NOT_FOUND, "no route\n").await;
-    };
-
-    let method = route.compression.as_ref().map(|_| request.method().clone());
-    let mut compression = route.compression.as_ref().and_then(|policy| {
-        crate::policy::compression::build_ctx(
-            policy,
-            request.headers().get(header::ACCEPT_ENCODING),
-            method.as_ref()?,
-        )
-    });
-
-    let cacheable = route.access.is_none()
-        && crate::policy::browser_cache::request_cacheable(request.method(), request.headers());
     let (mut parts, ()) = request.into_parts();
-    let origin = parts.headers.get(header::ORIGIN).cloned();
-
-    if let Some(policy) = &route.access {
-        let auth = match crate::policy::access::authorize(
-            policy,
-            peer.ip(),
-            &parts.method,
-            &parts.uri,
-            &parts.headers,
-            true,
-        )
-        .await
-        {
-            Ok(auth) => auth,
-            Err(response) => {
-                hit.status = response.status.as_u16();
-                return send_immediate(&mut send, *response).await;
-            }
+    let mut hops = 0;
+    let (route, origin, mut middleware_ctx, method, mut compression, cacheable) = loop {
+        let route = {
+            let host = parts
+                .headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .or_else(|| parts.uri.authority().map(|authority| authority.host()));
+            let entry = qora_core::route::EntryPoint::Quic;
+            shared.state.router().resolve_request(
+                host,
+                &parts.uri,
+                &parts.method,
+                &parts.headers,
+                entry,
+                shared.state.listener_name(entry, local),
+            )
         };
-        if auth.remove_credentials {
-            parts.headers.remove(header::AUTHORIZATION);
-        }
-        for (name, value) in auth.replacements {
-            parts.headers.remove(&name);
-            if let Some(value) = value {
-                parts.headers.insert(name, value);
+        let Some(route) = route else {
+            shared
+                .state
+                .metrics
+                .no_route
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            hit.status = 404;
+            return send_plain(&mut send, StatusCode::NOT_FOUND, "no route\n").await;
+        };
+
+        let method = route.compression.as_ref().map(|_| parts.method.clone());
+        let compression = route.compression.as_ref().and_then(|policy| {
+            crate::policy::compression::build_ctx(
+                policy,
+                parts.headers.get(header::ACCEPT_ENCODING),
+                method.as_ref()?,
+            )
+        });
+
+        let cacheable = shared.state.browser_cache.is_some()
+            && route.access.is_none()
+            && crate::policy::browser_cache::request_cacheable(&parts.method, &parts.headers);
+        let origin = if !route.plan.origin {
+            None
+        } else {
+            parts.headers.get(header::ORIGIN).cloned()
+        };
+
+        if let Some(policy) = &route.access {
+            let auth = match crate::policy::access::authorize(
+                policy,
+                peer.ip(),
+                &parts.method,
+                &parts.uri,
+                &parts.headers,
+                true,
+            )
+            .await
+            {
+                Ok(auth) => auth,
+                Err(response) => {
+                    hit.status = response.status.as_u16();
+                    return send_immediate(&mut send, *response).await;
+                }
+            };
+            if auth.remove_credentials {
+                parts.headers.remove(header::AUTHORIZATION);
+            }
+            for (name, value) in auth.replacements {
+                parts.headers.remove(&name);
+                if let Some(value) = value {
+                    parts.headers.insert(name, value);
+                }
             }
         }
-    }
 
-    if !route.middlewares.is_empty() {
-        let decision = {
-            let method = parts.method.clone();
-            let mut view = RequestView {
-                method: &method,
-                path: parts.uri.path(),
-                headers: &mut parts.headers,
-                peer,
-                protocol: Protocol::Http3,
+        let mut middleware_ctx = qora_core::middleware::v1::Context::default();
+        if !route.plan.request.hooks.is_empty() || route.plan.route {
+            let host = route
+                .plan
+                .reroute
+                .then(|| parts.headers.get(header::HOST).cloned());
+            let decision = {
+                let mut view = RequestView {
+                    method: &parts.method,
+                    path: parts.uri.path(),
+                    headers: &mut parts.headers,
+                    peer,
+                    protocol: Protocol::Http3,
+                };
+                middleware_ctx.dispatch_request(&route, &mut view).await
             };
-            let mut decision = Decision::Continue;
-            for middleware in route.middlewares.iter() {
-                match middleware.on_request(&mut view) {
-                    Decision::Continue => {}
-                    other => {
-                        decision = other;
-                        break;
+            match decision {
+                Decision::Continue => (),
+                Decision::Respond(response) => {
+                    hit.status = response.status.as_u16();
+                    return send_immediate(&mut send, response).await;
+                }
+                other => {
+                    let reroute = matches!(other, Decision::Reroute(_));
+                    let (Decision::Rewrite(path) | Decision::Reroute(path)) = other else {
+                        unreachable!()
+                    };
+                    let mut uri = parts.uri.into_parts();
+                    uri.path_and_query = Some(path);
+                    parts.uri = Uri::from_parts(uri)?;
+                    if reroute {
+                        if host.as_ref().and_then(Option::as_ref) != parts.headers.get(header::HOST)
+                        {
+                            hit.status = 502;
+                            return send_plain(
+                                &mut send,
+                                StatusCode::BAD_GATEWAY,
+                                "host changed\n",
+                            )
+                            .await;
+                        }
+                        if hops == 4 {
+                            hit.status = 508;
+                            return send_plain(
+                                &mut send,
+                                StatusCode::LOOP_DETECTED,
+                                "reroute loop\n",
+                            )
+                            .await;
+                        }
+                        hops += 1;
+                        continue;
                     }
                 }
             }
-            decision
-        };
-        if let Decision::Respond(response) = decision {
-            hit.status = response.status.as_u16();
-            return send_immediate(&mut send, response).await;
         }
-    }
-
-    if shared.state.config.runtime.forwarded {
-        let trusted = shared
-            .state
-            .config
-            .runtime
-            .trusted_proxies
-            .iter()
-            .any(|net| net.contains(&peer.ip()));
-        add_forwarded(&mut parts, peer, trusted);
-    }
+        break (
+            route,
+            origin,
+            middleware_ctx,
+            method,
+            compression,
+            cacheable,
+        );
+    };
 
     sanitize_request_headers(&mut parts.headers);
-    if !parts.headers.contains_key(header::HOST) {
+    if let Some(forwarding) = forwarding {
+        add_forwarded(&mut parts, peer, forwarding);
+    }
+
+    if route.pass_host_header && !parts.headers.contains_key(header::HOST) {
         if let Some(authority) = parts.uri.authority() {
             if let Ok(value) = HeaderValue::from_str(authority.as_str()) {
                 parts.headers.insert(header::HOST, value);
@@ -153,10 +203,10 @@ pub async fn handle(
             .parse()
             .map_err(|err| anyhow::anyhow!("rewrite path: {err}"))?;
         if let Some(prefix) = prefix {
-            parts.headers.insert("x-forwarded-prefix", prefix);
+            parts.headers.insert(X_FORWARDED_PREFIX, prefix);
         }
         if let Some(replaced) = replaced {
-            parts.headers.insert("x-replaced-path", replaced);
+            parts.headers.insert(X_REPLACED_PATH, replaced);
         }
     }
 
@@ -186,12 +236,23 @@ pub async fn handle(
         };
         hit.circuit = Some(request);
     }
-    let preferred = if route.sticky_cookie.is_some() {
-        crate::policy::request_policy::sticky_id(&route, &parts.headers)
-            .and_then(|id| route.upstream.sticky_endpoint(id))
-    } else {
-        None
-    };
+    if route.plan.has_body() {
+        let mut io = crate::plugins::body::Io::Quic(&mut send, recv);
+        hit.status = Box::pin(crate::plugins::body::forward(
+            &mut io,
+            &shared,
+            &route,
+            Request::from_parts(parts, ()),
+            &mut middleware_ctx,
+            origin.as_ref(),
+            Protocol::Http3,
+        ))
+        .await?;
+        hit.upstream_success = Some(hit.status < 500);
+        return Ok(());
+    }
+    let preferred = crate::policy::request_policy::sticky_id(&route, &parts.headers)
+        .and_then(|id| route.upstream.sticky_endpoint(id));
     let Some((mut index, endpoint)) = preferred.or_else(|| route.upstream.next_endpoint()) else {
         hit.upstream_success = Some(false);
         hit.status = 503;
@@ -210,23 +271,16 @@ pub async fn handle(
             .insert(header::HOST, HeaderValue::from_str(&endpoint.authority)?);
     }
     let tls = route.upstream.tls_options();
-    let uri: Uri = {
-        let path_and_query = parts
-            .uri
-            .path_and_query()
-            .map(|value| value.as_str())
-            .unwrap_or("/");
-        Uri::builder()
-            .scheme(if route.upstream.is_tls() {
-                "https"
-            } else {
-                "http"
-            })
-            .authority(endpoint.authority.as_ref())
-            .path_and_query(path_and_query)
-            .build()?
-    };
-    parts.uri = uri;
+    let mut uri = parts.uri.into_parts();
+    uri.scheme = Some(if route.upstream.is_tls() {
+        http::uri::Scheme::HTTPS
+    } else {
+        http::uri::Scheme::HTTP
+    });
+    uri.authority = Some(endpoint.uri_authority.clone());
+    uri.path_and_query
+        .get_or_insert_with(|| http::uri::PathAndQuery::from_static("/"));
+    parts.uri = Uri::from_parts(uri)?;
     let use_h2 = route.upstream.scheme() == "h2c"
         || tls
             .and_then(|tls| tls.alpn.as_deref())
@@ -273,7 +327,7 @@ pub async fn handle(
                 *request.version_mut() = parts.version;
                 *request.headers_mut() = parts.headers.clone();
                 let mut uri = parts.uri.clone().into_parts();
-                uri.authority = Some(retry_endpoint.authority.parse()?);
+                uri.authority = Some(retry_endpoint.uri_authority.clone());
                 *request.uri_mut() = Uri::from_parts(uri)?;
                 if !route.pass_host_header {
                     request.headers_mut().insert(
@@ -294,9 +348,9 @@ pub async fn handle(
     };
     let upstream_request = Request::from_parts(parts, body);
     let deadline = tokio::time::Instant::now() + route.timeout;
-    let response = if let Some(tls) = tls {
-        let client = match shared.tls_client(&route.id, tls) {
-            Ok(client) => client,
+    let tls_client = if let Some(tls) = tls {
+        match shared.tls_client(&route.id, tls) {
+            Ok(client) => Some(client),
             Err(err) => {
                 shared
                     .state
@@ -308,31 +362,27 @@ pub async fn handle(
                 hit.status = 502;
                 return send_plain(&mut send, StatusCode::BAD_GATEWAY, "bad gateway\n").await;
             }
-        };
-        let initial = tokio::time::timeout_at(deadline, client.request(upstream_request)).await;
-        if let Some((retry_index, request, cookie)) = retry.filter(|_| is_connect_failure(&initial))
-        {
-            index = retry_index;
-            sticky_cookie = cookie;
-            tokio::time::timeout_at(deadline, client.request(request)).await
-        } else {
-            initial
         }
     } else {
-        let client = if route.upstream.scheme() == "h2c" {
-            &shared.h2c_client
-        } else {
-            &shared.client
+        None
+    };
+    let dispatch = |request| {
+        let response = match &tls_client {
+            Some(client) => client.request(request),
+            None if use_h2 => shared.h2c_client.request(request),
+            None => shared.client.request(request),
         };
-        let initial = tokio::time::timeout_at(deadline, client.request(upstream_request)).await;
-        if let Some((retry_index, request, cookie)) = retry.filter(|_| is_connect_failure(&initial))
-        {
-            index = retry_index;
-            sticky_cookie = cookie;
-            tokio::time::timeout_at(deadline, client.request(request)).await
-        } else {
-            initial
-        }
+        tokio::time::timeout_at(deadline, response)
+    };
+    let initial = dispatch(upstream_request).await;
+    let response = if let Some((retry_index, request, cookie)) =
+        retry.filter(|_| is_connect_failure(&initial))
+    {
+        index = retry_index;
+        sticky_cookie = cookie;
+        dispatch(request).await
+    } else {
+        initial
     };
     let response = match response {
         Ok(Ok(response)) => response,
@@ -366,7 +416,7 @@ pub async fn handle(
         parts.headers.append(header::SET_COOKIE, cookie);
     }
 
-    if !route.middlewares.is_empty() {
+    if !route.plan.response.hooks.is_empty() {
         let mut status = parts.status;
         {
             let mut view = ResponseView {
@@ -375,8 +425,13 @@ pub async fn handle(
                 protocol: Protocol::Http3,
                 origin: origin.as_ref(),
             };
-            for middleware in route.middlewares.iter() {
-                middleware.on_response(&mut view);
+            if middleware_ctx
+                .dispatch_response(&route, &mut view)
+                .await
+                .is_err()
+            {
+                hit.status = 502;
+                return send_plain(&mut send, StatusCode::BAD_GATEWAY, "middleware failed\n").await;
             }
         }
         parts.status = status;
@@ -413,7 +468,7 @@ pub async fn handle(
     hit.status = parts.status.as_u16();
     send.send_response(Response::from_parts(parts, ())).await?;
 
-    loop {
+    while !http_body::Body::is_end_stream(&body) {
         let frame = match tokio::time::timeout(route.timeout, body.frame()).await {
             Ok(Some(Ok(frame))) => frame,
             Ok(Some(Err(err))) => {
@@ -542,18 +597,26 @@ fn request_body(recv: H3Recv) -> http_body_util::combinators::UnsyncBoxBody<Byte
     StreamBody::new(stream).boxed_unsync()
 }
 
-fn add_forwarded(parts: &mut http::request::Parts, peer: std::net::SocketAddr, trusted: bool) {
-    let ip = peer.ip();
-    if !trusted && crate::policy::request_policy::has_incoming_forwarding(&parts.headers) {
+fn add_forwarded(
+    parts: &mut http::request::Parts,
+    peer: std::net::SocketAddr,
+    forwarding: Forwarding,
+) {
+    if !forwarding.trusted && crate::policy::request_policy::has_incoming_forwarding(&parts.headers)
+    {
         for name in crate::policy::request_policy::INCOMING_FORWARDING {
             parts.headers.remove(name);
         }
     }
-    let value = crate::policy::request_policy::forwarded_for(&parts.headers, ip);
-    parts.headers.insert("x-forwarded-for", value);
+    let value = if forwarding.trusted && parts.headers.contains_key(&X_FORWARDED_FOR) {
+        crate::policy::request_policy::forwarded_for(&parts.headers, peer.ip())
+    } else {
+        forwarding.address
+    };
+    parts.headers.insert(X_FORWARDED_FOR, value);
     parts
         .headers
-        .insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        .insert(X_FORWARDED_PROTO, HeaderValue::from_static("https"));
     let forwarded_host = parts.headers.get(header::HOST).cloned().or_else(|| {
         parts
             .uri
@@ -561,7 +624,7 @@ fn add_forwarded(parts: &mut http::request::Parts, peer: std::net::SocketAddr, t
             .and_then(|authority| HeaderValue::from_str(authority.host()).ok())
     });
     if let Some(value) = forwarded_host {
-        parts.headers.insert("x-forwarded-host", value);
+        parts.headers.insert(X_FORWARDED_HOST, value);
     }
 }
 
@@ -577,8 +640,8 @@ fn sanitize_request_headers(headers: &mut HeaderMap) {
     ] {
         headers.remove(name);
     }
-    headers.remove("keep-alive");
-    headers.remove("proxy-connection");
+    headers.remove(HeaderName::from_static("keep-alive"));
+    headers.remove(HeaderName::from_static("proxy-connection"));
 }
 
 fn sanitize_response_headers(headers: &mut HeaderMap) {
@@ -591,8 +654,8 @@ fn sanitize_response_headers(headers: &mut HeaderMap) {
         headers.remove(name);
     }
     headers.remove("alt-svc");
-    headers.remove("keep-alive");
-    headers.remove("proxy-connection");
+    headers.remove(HeaderName::from_static("keep-alive"));
+    headers.remove(HeaderName::from_static("proxy-connection"));
 }
 
 async fn send_immediate(send: &mut H3Send, response: ImmediateResponse) -> anyhow::Result<()> {
@@ -626,4 +689,32 @@ async fn send_plain(
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
     send_immediate(send, response).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_forwarding_only_extends_trusted_chains() {
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        for (trusted, expected) in [(false, "127.0.0.1"), (true, "192.0.2.1, 127.0.0.1")] {
+            let (mut parts, ()) = Request::builder()
+                .uri("https://example.org/")
+                .header(X_FORWARDED_FOR, "192.0.2.1")
+                .body(())
+                .unwrap()
+                .into_parts();
+            add_forwarded(
+                &mut parts,
+                peer,
+                Forwarding {
+                    trusted,
+                    address: HeaderValue::from_static("127.0.0.1"),
+                },
+            );
+            assert_eq!(parts.headers[X_FORWARDED_FOR], expected);
+            assert_eq!(parts.headers[X_FORWARDED_HOST], "example.org");
+        }
+    }
 }

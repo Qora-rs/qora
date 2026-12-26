@@ -52,6 +52,14 @@ pub struct Cors {
 }
 
 impl Middleware for Cors {
+    fn contract(&self, request: bool) -> Option<crate::middleware::v1::Contract> {
+        use crate::middleware::v1::{Contract, Read, Write};
+        Some(if request {
+            Contract::new(&[Read::Headers, Read::Method], &[Write::Respond])
+        } else {
+            Contract::new(&[Read::Origin, Read::Headers], &[Write::Headers])
+        })
+    }
     #[inline]
     fn name(&self) -> &'static str {
         "cors"

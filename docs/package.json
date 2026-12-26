@@ -7,12 +7,13 @@
   },
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build",
+    "build": "astro build && node scripts/export-docs.mjs",
     "preview": "astro preview"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "7.3.10",
     "@astrojs/starlight": "0.43.2",
-    "astro": "7.4.13"
+    "astro": "7.4.13",
+    "parse5": "8.1.1"
   }
 }

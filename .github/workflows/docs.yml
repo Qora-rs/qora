@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'docs/**'
+      - 'Cargo.toml'
+      - 'examples/middleware/wasm-counter/**'
+      - 'crates/qora-server/examples/capnp.rs'
+      - 'crates/qora-server/src/plugins/native/usage.rs'
       - '.github/workflows/docs.yml'
   push:
     branches: [main]
@@ -36,6 +40,8 @@ jobs:
         env:
           PAGES_ORIGIN: ${{ steps.pages.outputs.origin }}
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+      - name: Verify offline documentation search
+        run: python3 scripts/check-search.py
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
         with:

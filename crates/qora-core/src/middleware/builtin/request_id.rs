@@ -32,6 +32,10 @@ pub struct RequestId {
 }
 
 impl Middleware for RequestId {
+    fn contract(&self, request: bool) -> Option<crate::middleware::v1::Contract> {
+        use crate::middleware::v1::{Contract, Read, Write};
+        request.then(|| Contract::new(&[Read::Headers], &[Write::Headers]))
+    }
     #[inline]
     fn name(&self) -> &'static str {
         "request_id"

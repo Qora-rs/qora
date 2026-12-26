@@ -16,9 +16,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - run: cargo test --workspace --locked
       - run: cargo build --locked -p qora-server
       - run: python3 scripts/qora-smoke.py target/debug/qora
+      - run: cargo build --locked -p qora-server --example capnp
+      - run: cargo build --locked --release --target wasm32-unknown-unknown --manifest-path examples/middleware/wasm-counter/Cargo.toml
+      - run: python3 scripts/middleware-rust-smoke.py
 
   image:
     needs: test

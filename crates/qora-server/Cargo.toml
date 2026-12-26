@@ -14,6 +14,17 @@ default = ["acme"]
 acme = ["dep:instant-acme", "dep:x509-parser"]
 
 [dependencies]
+capnp = "0.26"
+tempfile = "3"
+capnp-rpc = "0.26"
+tokio-util = { version = "0.7", features = ["compat"] }
+prost = "0.14"
+tonic = { version = "0.14", default-features = false, features = ["channel"] }
+tonic-prost = "0.14"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "portable-dispatch"] }
+hex.workspace = true
+ring.workspace = true
 qora-core = { path = "../qora-core" }
 anyhow.workspace = true
 async-trait.workspace = true
@@ -45,7 +56,7 @@ rustls.workspace = true
 rustls-pemfile.workspace = true
 rustls-native-certs.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml_ng.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
@@ -53,3 +64,6 @@ tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.31", features = ["process"] }
+
+[dev-dependencies]
+wat = "1"

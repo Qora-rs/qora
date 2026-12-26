@@ -760,6 +760,70 @@ mod tests {
     }
 
     #[test]
+    fn middleware_contract_from_labels() {
+        let labels = [
+            ("qora.port", "80"),
+            ("qora.host", "test.example"),
+            ("qora.middlewares", "external"),
+            ("qora.middleware.external.service", "test"),
+            ("qora.middleware.external.request.reads", "path,route,body"),
+            (
+                "qora.middleware.external.request.writes",
+                "headers,rewrite,body",
+            ),
+            ("qora.middleware.external.request.body", "buffered"),
+            ("qora.middleware.external.request.limit", "4096"),
+        ];
+        let result = collect_routes(&[container(&labels, "172.18.0.5")], &cfg());
+        assert_eq!(result.routes.len(), 1, "{:?}", result.errors);
+        let mut policy = qora_core::config::PluginPolicy::default();
+        policy.services.insert(
+            "test".into(),
+            qora_core::config::PluginService {
+                capnp: None,
+                grpc: Some("127.0.0.1:9702".parse().unwrap()),
+                timeout_ms: None,
+            },
+        );
+        let registry = crate::plugins::registry(&policy).unwrap();
+        let middleware = registry.build(&result.routes[0].middlewares[0]).unwrap();
+        let plan = qora_core::middleware::v1::Plan::compile(&[middleware]).unwrap();
+        assert!(plan.path && plan.route && plan.has_body());
+        assert_eq!(plan.request.limit, 4096);
+        assert!(plan.response.hooks.is_empty());
+    }
+
+    #[test]
+    fn wasm_options_are_inherited_by_named_routes() {
+        let labels = [
+            ("qora.port", "80"),
+            ("qora.middlewares", "wasm"),
+            (
+                "qora.middleware.wasm.url",
+                "https://cdn.example/filter.wasm",
+            ),
+            ("qora.middleware.wasm.sha256", "abcd"),
+            ("qora.routes.first.host", "a.example"),
+            ("qora.routes.second.host", "b.example"),
+            ("qora.routes.second.middleware.wasm.phase", "response"),
+        ];
+        let result = collect_routes(&[container(&labels, "172.18.0.5")], &cfg());
+        assert_eq!(result.routes.len(), 2, "{:?}", result.errors);
+        for route in &result.routes {
+            let spec = &route.middlewares[0];
+            assert_eq!(spec.name, "wasm");
+            assert_eq!(
+                spec.options.get("url").and_then(ConfigValue::as_str),
+                Some("https://cdn.example/filter.wasm")
+            );
+            assert_eq!(
+                spec.options.get("phase").is_some(),
+                route.host.as_slice() == ["b.example"]
+            );
+        }
+    }
+
+    #[test]
     fn route_middlewares_can_override_top_level_options() {
         let labels = [
             ("qora.port", "80"),

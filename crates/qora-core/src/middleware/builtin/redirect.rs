@@ -48,6 +48,10 @@ pub fn build(options: &ConfigValue) -> Result<Arc<dyn Middleware>, MiddlewareErr
 }
 
 impl Middleware for Redirect {
+    fn contract(&self, request: bool) -> Option<crate::middleware::v1::Contract> {
+        use crate::middleware::v1::{Contract, Read, Write};
+        request.then(|| Contract::new(&[Read::Path, Read::Method], &[Write::Respond]))
+    }
     fn name(&self) -> &'static str {
         "redirect"
     }

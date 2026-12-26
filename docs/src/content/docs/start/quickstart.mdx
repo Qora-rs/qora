@@ -51,12 +51,14 @@ CMake and a C toolchain, and `curl`.
 5. Send a request and inspect the result:
 
    ```sh
-   curl -f http://127.0.0.1:8080/
+   curl -fsS http://127.0.0.1:8080/ -o /dev/null -w '%{http_code} %{size_download}\n'
    curl -f http://127.0.0.1:9090/ping
+   curl -f http://127.0.0.1:9090/api/routes
    curl -f http://127.0.0.1:9090/metrics
    ```
 
-   The first command returns a response from the origin. `/ping` returns `OK`;
+   Expect `200 128` (status and body size in bytes). `/ping` returns `OK`;
+   `/api/routes` lists `local` with the origin address `127.0.0.1:9000`;
    `/metrics` includes a `qora_http_requests_total` counter for HTTP/1.x
    responses. Press `Ctrl+C` in both terminals to stop the processes.
 

@@ -1,0 +1,112 @@
+---
+title: Qora vs. nginx by worker count
+description: Compare throughput, p99, CPU time and whole-proxy memory at five worker settings on HTTP/1.1, HTTP/2 and HTTP/3.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import BenchmarkWorkers from '../../../components/BenchmarkWorkers.astro';
+
+On December 26, 2026, we varied the worker setting from 1 to 16 on a single
+Ryzen 7 5700X. **nginx led HTTP/1.1 throughput at every setting. Qora led
+HTTP/2 with one request per connection in flight.** HTTP/3 depended on how
+many QUIC connections carried the 128 concurrent requests.
+
+For Qora, **N** sets both `runtime.threads` and `runtime.quic_threads`.
+For nginx, N sets `worker_processes`. The proxy, origin and client shared
+all 16 logical CPUs (8 physical cores) without pinning. For a fixed CPU
+budget, see [throughput by core count](../scaling-benchmark/#throughput-by-core-count).
+
+## Results by protocol
+
+Each tab shows three alternating runs per proxy and setting. Lower p99 and
+CPU time are better. Compare memory using **PSS**, which divides the cost
+of shared pages among the processes mapping them.
+
+<Tabs>
+  <TabItem label="HTTP/1.1">
+    nginx served 173,015 req/s at N=16 versus 138,784 for Qora. Doubling N
+    from 8 to 16 added only 3.4% to Qora throughput and raised p99.
+    <BenchmarkWorkers profile="h1" />
+  </TabItem>
+  <TabItem label="HTTP/2">
+    At N=16 Qora served 103,949 req/s versus 23,688 for nginx. nginx showed
+    wide variation at N=2–8. This test used `-p 1`; it does not establish
+    how either proxy scales with many concurrent streams per connection.
+    <BenchmarkWorkers profile="h2" />
+  </TabItem>
+  <TabItem label="HTTP/3 · 16 connections">
+    Qora peaked at N=8 with 128,416 req/s. Its range overlapped nginx’s
+    at that setting. At N=16 nginx served more requests per second while
+    Qora had lower p99 (2.19 vs. 2.37 ms).
+    <BenchmarkWorkers profile="h3-c16" />
+  </TabItem>
+  <TabItem label="HTTP/3 · 1 connection">
+    Qora peaked at N=4 with 89,558 req/s. At N=16 the proxies delivered
+    similar throughput, but Qora used 71.07 µs of CPU per request versus
+    16.80 µs for nginx.
+    <BenchmarkWorkers profile="h3-c1" />
+  </TabItem>
+</Tabs>
+
+## How memory was counted
+
+Qora ran as one process with 8, 10, 14, 22 or 38 threads, including service
+threads. We counted its address space once. For nginx we summed the master
+and all workers (2, 3, 5, 9 or 17 processes), matching container PIDs to
+host PIDs. The origin, client and Docker daemon are excluded.
+
+* **RSS** counts resident pages in each process, including repeated mappings
+  of shared pages. **PSS** apportions those pages. Private and shared columns
+  each include clean and dirty pages from `/proc/PID/smaps_rollup`.
+* Idle was sampled after readiness checks, before warm-up. For each short
+  run we chose the full snapshot with the highest summed RSS, including the
+  final snapshot. Tables show the median of each field across runs.
+* nginx used `worker_connections 65535` **per worker** and had QUIC enabled
+  throughout. With this configuration, idle PSS in the HTTP/1.1 series rose
+  from 34.8 to 450.0 MiB; Qora rose from 16.4 to 18.4 MiB. Recheck memory
+  with your own connection limits before sizing a deployment.
+
+### Longer runs at N=16
+
+One additional run per row lasted 30–34 seconds. Maxima are the largest
+sampled process totals for each metric, in MiB. The sum of individual
+process high-water marks (`VmHWM`) can exceed the simultaneous peak.
+
+| Protocol | Proxy | Max RSS | Max PSS | End PSS | Sum of VmHWM |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HTTP/1.1 | Qora | 55.6 | 53.0 | 52.3 | 55.6 |
+| HTTP/1.1 | nginx | 505.4 | 451.5 | 450.5 | 506.1 |
+| HTTP/2 | Qora | 59.0 | 56.0 | 55.2 | 59.0 |
+| HTTP/2 | nginx | 511.4 | 457.4 | 450.3 | 511.6 |
+| HTTP/3 · 16 connections | Qora | 49.5 | 46.5 | 45.7 | 49.5 |
+| HTTP/3 · 16 connections | nginx | 544.5 | 458.5 | 453.7 | 548.8 |
+
+## Method and downloads
+
+The native Qora release build (`07e8e728…41f8`) and nginx 1.31.10 Alpine
+with host networking proxied `GET /` to the same 16-thread HTTP/1.1 origin
+on loopback. A unique response verified forwarding at every N and protocol.
+The timed runs used a 128-byte body and a keepalive pool setting of 256.
+
+| Client | Warm-up | Measured load |
+| --- | --- | --- |
+| `oha` 1.16.0, plain HTTP/1.1 | 1 s | `-c 128 -z 3s` |
+| `oha`, HTTP/2 over TLS | 1 s | `-c 128 -p 1 --http-version 2 -z 3s` |
+| Qora `h3load`, HTTP/3 | 4,000 requests | `-n 150000 -c 128 --latency --expect-bytes 128` with `-C 1` or `-C 16` |
+
+Proxy CPU time sums user and system time across the process tree per
+successful request. All completed HTTP/1.1 and HTTP/2 requests returned 200.
+The `errors` totals for `oha` equal `aborted_deadline`: requests still in
+flight at client shutdown. HTTP/3 reported zero errors.
+
+<a href={`${import.meta.env.BASE_URL}benchmarks/workers-2026-12-26.json`} download>Download summaries, build hashes and routing samples (JSON)</a>
+
+<a href={`${import.meta.env.BASE_URL}workers-2026-12-26.zip`} download>Download 120 runs, six longer runs, probes, TSV tables, configurations and runner (ZIP)</a>
+
+The archived runner uses the original host paths and replaces a Docker
+container named `qora-full-sweep-nginx`. Use an isolated Linux test host.
+Set `ROOT` to the extracted directory and `QORA_BINARY` to your release
+binary. Put `bench-backend` and `h3load` in `bin/`, and provide test
+certificate/key pairs for `localhost` and `127.0.0.1` in `certs/` (`.crt`
+and `.key`). Install Docker, `oha` and curl with HTTP/2 and HTTP/3.
+Run `python3 run_full_sweep.py --phase all --out-dir results/replay`.

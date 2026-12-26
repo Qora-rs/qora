@@ -13,7 +13,7 @@ without pushing it. Set the optional repository variable
 `<repository-owner>/qora` with the owner lowercased for Docker Hub.
 
 The default branch publishes `latest` and a tag based on the workspace version
-in `Cargo.toml` (for example, `v0.2.0`). Builds from git tags matching `v*` use
+in `Cargo.toml` (for example, `v0.3.0`). Builds from git tags matching `v*` use
 the git tag. Update the workspace version for each release. For an exact
 rollback target, pin the image digest, since builds of the same workspace
 version can update its tag.
@@ -30,8 +30,10 @@ npm run dev
 ```
 
 `npm run build` outputs a static site to `docs/dist/`, including the
-Pagefind index. Use `npm run preview` after the build to check production
-output and search.
+Pagefind index and the [AI documentation exports](../../start/ai/).
+Run `python3 scripts/check-search.py` from `docs/` to verify section
+anchors, Markdown links and the downloadable CLI. Use `npm run preview`
+after the build to check production output and browser search.
 
 ## Publish on GitHub Pages
 

@@ -20,7 +20,6 @@ use http::HeaderValue;
 use log::{info, warn};
 use qora_core::cert::CertStore;
 use qora_core::config::FileConfig;
-use qora_core::middleware::MiddlewareRegistry;
 use qora_core::route::{compile, CompileOptions};
 
 use crate::app::shared::SharedState;
@@ -77,7 +76,7 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
         bail!("no valid listeners configured");
     }
 
-    let registry = Arc::new(MiddlewareRegistry::default());
+    let registry = Arc::new(crate::plugins::registry(&config.plugins)?);
     let default_timeout = Duration::from_millis(config.runtime.route_timeout_ms.max(1));
     let static_routes = compile(
         &config.routes,
@@ -123,6 +122,9 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
         )
     };
     for error in &initial.errors {
+        if matches!(error.kind, qora_core::RouteError::Middleware(_)) {
+            bail!("middleware activation failed: {error}");
+        }
         warn!("route skipped: {error}");
     }
     if initial.route_count == 0 {

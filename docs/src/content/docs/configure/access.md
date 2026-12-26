@@ -53,6 +53,9 @@ chains. For trusted L4 load balancers see
 
 ## Middleware
 
+For custom logic, see [Write middleware](../plugins/) for native Rust,
+WASM, Cap’n Proto, gRPC and background data updates.
+
 Declare middleware at the top level or on a route. A route entry with the
 same name replaces its inherited entry. Middleware accepts an explicit
 `name`/`options` mapping or the compact `{name: options}` form.

@@ -6,9 +6,31 @@ services labeled with `qora.*`. Qora supports health-based load balancing,
 route-level access policies, ACME certificates and Prometheus metrics.
 
 **[Documentation](https://qora-rs.github.io/qora/)** ·
+[Worker scaling and memory](https://qora-rs.github.io/qora/operate/worker-benchmark/) ·
 [Qora vs. nginx and Traefik](https://qora-rs.github.io/qora/operate/traefik-benchmark/) ·
 [Quick start source](docs/src/content/docs/start/quickstart.mdx) ·
 [Configuration reference source](docs/src/content/docs/configure/reference.md)
+
+## Qora 0.3.0
+
+Read the [upgrade notes](docs/src/content/docs/start/upgrade.md) before
+switching an existing proxy. This release adds middleware contracts,
+native Rust and WASM examples, Cap’n Proto and gRPC services, optional
+body processing and routing improvements.
+
+For assistants: [page directory](https://qora-rs.github.io/qora/llms.txt),
+[complete Markdown](https://qora-rs.github.io/qora/llms-full.txt) and
+[section index](https://qora-rs.github.io/qora/search-index.json).
+Build and search a local copy with Node 24 and Python 3.9+:
+
+```sh
+npm ci --prefix docs
+npm run build --prefix docs
+python3 docs/dist/qora-search.py "reroute" --json --limit 3
+```
+
+See [offline full-text search](docs/src/content/docs/start/ai.md) for
+the JSON format and how to cite matching sections.
 
 ## Build and run
 
@@ -49,6 +71,8 @@ Send a request to `http://127.0.0.1:8080/`. The separate monitoring listener at
 - [Container deployment](docs/src/content/docs/start/deploy.mdx) and the
   [example YAML](deploy/qora.example.yaml)
 - [Docker and Swarm labels](docs/src/content/docs/configure/docker.md)
+- [Custom middleware: native Rust, WASM, Cap’n Proto and gRPC](docs/src/content/docs/configure/plugins.md)
+- [Build three middleware handlers in Rust](docs/src/content/docs/configure/rust-middleware.mdx)
 - [Proxy configuration recipes using `qora.*` labels](docs/src/content/docs/configure/label-recipes.md)
 - [Routing](docs/src/content/docs/configure/routing.md),
   [access policies](docs/src/content/docs/configure/access.md) and

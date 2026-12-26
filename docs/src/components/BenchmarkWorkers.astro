@@ -1,0 +1,82 @@
+---
+import BenchmarkChart from './BenchmarkChart.astro';
+import data from '../data/workers-2026-12-26.json';
+import { format, linearTicks, targets } from '../lib/benchmarks';
+
+interface Props {
+  profile: 'h1' | 'h2' | 'h3-c16' | 'h3-c1';
+}
+
+const { profile } = Astro.props;
+const counts = data.meta.procedure.n_list;
+const rows = data.summary.filter(row => row.case === profile);
+const memory = data['memory-idle-loaded'].filter(row => row.case === profile);
+const proxies = targets.filter(t => t.id === 'qora' || t.id === 'nginx');
+const series = proxies.map(({ id, label, style }) => ({
+  label, style, values: counts.map(n => {
+    const row = rows.find(r => r.N === n && r.arm === id);
+    if (!row || row.runs !== 3) throw new Error(`Missing runs for ${profile}, ${id}, N=${n}`);
+    return row.rps_median / 1000;
+  }),
+}));
+const pss = proxies.map(({ id, label, style }) => ({
+  label, style, values: counts.map(n => {
+    const row = memory.find(r => r.N === n && r.arm === id);
+    if (!row || row.runs !== 3) throw new Error(`Missing memory for ${profile}, ${id}, N=${n}`);
+    return row.loaded_pss_kb_median / 1024;
+  }),
+}));
+const mib = (kb: number) => format(kb / 1024);
+const label = (arm: string) => arm === 'qora' ? 'Qora' : 'nginx';
+---
+
+<BenchmarkChart
+  title="Throughput by worker setting"
+  description="Median of three runs. All settings share the same 16 logical CPUs."
+  columns={counts.map(String)}
+  series={series}
+  ticks={linearTicks(Math.max(...series.flatMap(s => s.values)), 20)}
+  unit="k"
+  xAxis="Worker setting N · requests per second"
+/>
+
+<table>
+  <caption>Median throughput, range, p99 latency and proxy CPU time per request.</caption>
+  <thead><tr><th>N</th><th>Proxy</th><th>Req/s</th><th>Min–max</th><th>p99 (ms)</th><th>CPU (µs)</th></tr></thead>
+  <tbody>
+    {rows.map(r => <tr>
+      <td>{r.N}</td><th scope="row">{label(r.arm)}</th>
+      <td>{format(r.rps_median, 0)}</td><td>{format(r.rps_min, 0)}–{format(r.rps_max, 0)}</td>
+      <td>{format(r.p99_ms_median, 2)}</td><td>{format(r.proxy_cpu_us_per_req_median, 2)}</td>
+    </tr>)}
+  </tbody>
+</table>
+
+<BenchmarkChart
+  title="Memory under load"
+  description="Proportional set size across all proxy processes. nginx allowed 65,535 connections per worker."
+  columns={counts.map(String)}
+  series={pss}
+  ticks={linearTicks(Math.max(...pss.flatMap(s => s.values)), 100)}
+  unit=""
+  xAxis="Worker setting N · MiB"
+/>
+
+<table>
+  <caption>Whole proxy in MiB. Each pair shows idle / loaded memory.</caption>
+  <thead><tr><th>N</th><th>Proxy</th><th>PSS</th><th>RSS</th><th>Private</th><th>Shared</th></tr></thead>
+  <tbody>
+    {memory.map(r => <tr>
+      <td>{r.N}</td><th scope="row">{label(r.arm)}</th>
+      <td>{mib(r.idle_pss_kb_median)} / {mib(r.loaded_pss_kb_median)}</td>
+      <td>{mib(r.idle_vm_rss_kb_median)} / {mib(r.loaded_vm_rss_kb_median)}</td>
+      <td>{mib(r.idle_private_kb_median)} / {mib(r.loaded_private_kb_median)}</td>
+      <td>{mib(r.idle_shared_kb_median)} / {mib(r.loaded_shared_kb_median)}</td>
+    </tr>)}
+  </tbody>
+</table>
+
+<style>
+  table { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  caption { text-align: start; white-space: normal; color: var(--sl-color-gray-2); }
+</style>

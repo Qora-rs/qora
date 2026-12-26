@@ -27,6 +27,17 @@ routes:
 - Give routes distinct `id` values for diagnostics and health metrics. Set
   `enabled: false` to omit a static route.
 
+For ordinary routes, Qora tries the exact host first, then matching wildcard
+suffixes from most to least specific, then the default host. A path miss
+continues the search. For example, a request to `shop.eu.example.com/images`
+can fall back from `*.eu.example.com` to `*.example.com` if only the latter
+serves `/images`. The bare `example.com` needs its own entry. A wildcard TLS
+certificate covers only one label, so `*.example.com` alone cannot secure
+`shop.eu.example.com`.
+
+See [wildcard lookup measurements](../../operate/scaling-benchmark/#wildcard-domains)
+for the cost of adding domains.
+
 ## Add conditional matches
 
 The fields in `rules` are additional constraints. Conditions support

@@ -1,14 +1,15 @@
 ---
 import BenchmarkChart from './BenchmarkChart.astro';
-import { routing } from '../data/proxy-2026-12-01.json';
+import { routing } from '../data/workers-2026-12-26.json';
 import { format, logTicks, median } from '../lib/benchmarks';
 
 interface Props {
-  outcome: 'hit' | 'miss';
+  outcome: 'hit' | 'miss' | 'compile';
 }
 
 const { outcome } = Astro.props;
-const field = outcome === 'hit' ? 'hit_ns' : 'miss_ns';
+const field = `${outcome}_ns` as const;
+const compiling = outcome === 'compile';
 const profiles = [
   { id: 'exact', label: 'Exact path', style: 'qora' },
   { id: 'prefix', label: 'Path prefix', style: 'modern' },
@@ -25,18 +26,18 @@ const ticks = logTicks(series.flatMap(({ values }) => values));
 ---
 
 <BenchmarkChart
-  title={outcome === 'hit' ? 'Lookup when a route matches' : 'Lookup when no route matches'}
-  description="Median of seven batch averages. The vertical scale is logarithmic; smaller is faster."
+  title={compiling ? 'Compile a routing snapshot' : outcome === 'hit' ? 'Lookup when a route matches' : 'Lookup when no route matches'}
+  description="Median of seven measurements. The vertical scale is logarithmic; smaller is faster."
   columns={counts.map((count) => format(count, 0))}
   series={series}
   ticks={ticks}
   unit=""
-  xAxis="Configured paths on one host · µs per lookup"
+  xAxis={`Configured paths on one host · µs per ${compiling ? 'snapshot' : 'lookup'}`}
   logarithmic
 />
 
 <table>
-  <caption>Microseconds per lookup, excluding network and origin time.</caption>
+  <caption>Microseconds per {compiling ? 'snapshot' : 'lookup'}, excluding network and origin time.</caption>
   <thead>
     <tr><th scope="col">Paths</th>{series.map(({ label }) => <th scope="col">{label}</th>)}</tr>
   </thead>

@@ -33,6 +33,22 @@ Set `tls.default_certificate: {cert: /path/to/fullchain.pem, key: /path/to/key.p
 for clients without a matching name. When `tls.strict_sni: true`, absent or
 unmatched SNI is rejected instead.
 
+## Verify the negotiated protocol
+
+With a trusted certificate and a curl build that supports HTTP/3, test the
+same route over TCP and UDP. Replace the hostname and address with yours.
+`--resolve` keeps the intended hostname for SNI and HTTP routing.
+
+```sh
+curl --http2 --resolve app.example.com:443:127.0.0.1 \
+  -sS -o /dev/null -w 'HTTP/%{http_version} %{http_code}\n' https://app.example.com/
+curl --http3-only --resolve app.example.com:443:127.0.0.1 \
+  -sS -o /dev/null -w 'HTTP/%{http_version} %{http_code}\n' https://app.example.com/
+```
+
+Check for `HTTP/2` and `HTTP/3` respectively. If only TCP works, check the
+UDP port mapping and firewall. `Alt-Svc` alone cannot confirm UDP reachability.
+
 ## Issue certificates with ACME
 
 ```yaml

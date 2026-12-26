@@ -18,6 +18,7 @@ qora --config /etc/qora/qora.yaml --check
 | `listeners` | TCP HTTP/HTTPS binds, QUIC binds, listener aliases and PROXY protocol |
 | `routes` | Static request matches, upstreams and policies |
 | `middlewares` | Default middleware chain; a route can override an entry by name |
+| `plugins` | [Trusted hosts, data sources, module cache and RPC services](../plugins/); restart to change |
 | `tls` | PEMs, self-signed certificates, ACME and downstream TLS policies |
 | `docker` | Container or Swarm discovery and its label namespace |
 | `runtime` | Workers, timeouts, forwarding and redirect behavior |
@@ -57,11 +58,16 @@ protocol applies to TCP listeners, including TLS, and does not apply to QUIC.
 
 ## Runtime and logging
 
+`threads` controls TCP workers (HTTP/1.1 and HTTP/2). `quic_threads`
+controls the runtime used for HTTP/3. These settings are independent and
+require a restart. Neither limits the process to a particular set of CPUs.
+See [how to choose worker counts](../../operate/runbook/#choose-worker-counts).
+
 | Field | Default | Effect |
 | --- | --- | --- |
-| `runtime.threads` | `0` | Default Pingora worker count |
+| `runtime.threads` | `0` | Use available parallelism for Pingora workers (fallback: 1) |
 | `runtime.work_stealing` | `true` | Enable work stealing in Pingora |
-| `runtime.quic_threads` | `0` | Use available CPUs for QUIC workers and endpoints |
+| `runtime.quic_threads` | `0` | Use available parallelism for the QUIC and control runtime (fallback: 2) |
 | `runtime.upstream_keepalive_pool_size` | `128` | Pingora upstream pool size |
 | `runtime.route_timeout_ms` | `30000` | Default timeout for routes |
 | `runtime.advertise_h3` | `true` | Advertise HTTP/3 with `Alt-Svc` when a QUIC listener exists |

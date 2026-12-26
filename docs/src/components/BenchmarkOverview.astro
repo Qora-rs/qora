@@ -1,6 +1,6 @@
 ---
 import BenchmarkChart from './BenchmarkChart.astro';
-import { load } from '../data/proxy-2026-12-01.json';
+import { load } from '../data/proxy-2026-12-26.json';
 import { format, linearTicks, median, protocols, targets } from '../lib/benchmarks';
 
 const rate = Math.max(...load.method.rates);
@@ -17,7 +17,7 @@ const ticks = linearTicks(Math.max(...series.flatMap(({ values }) => values.map(
 
 <BenchmarkChart
   title={`Successful responses at ${format(rate, 0)} offered req/s`}
-  description="One chart for all four proxies and every supported HTTP protocol. Bar labels show thousands of successful responses per second."
+  description="December 26, 2026 · Qora on Debian (glibc). Bars show thousands of successful responses per second on two dedicated cores."
   columns={protocols.map(({ label }) => label)}
   series={series}
   ticks={ticks}

@@ -1,5 +1,11 @@
-use http::{HeaderValue, Uri};
+use http::{HeaderName, HeaderValue, Uri};
 use qora_core::route::CompiledRoute;
+
+pub const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+pub const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+pub const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+pub const X_FORWARDED_PREFIX: HeaderName = HeaderName::from_static("x-forwarded-prefix");
+pub const X_REPLACED_PATH: HeaderName = HeaderName::from_static("x-replaced-path");
 
 pub const INCOMING_FORWARDING: [&str; 8] = [
     "forwarded",
@@ -21,7 +27,7 @@ pub fn has_incoming_forwarding(headers: &http::HeaderMap) -> bool {
 
 /// Preserve a trusted forwarding chain and move its formatted bytes into the header.
 pub fn forwarded_for(headers: &http::HeaderMap, ip: std::net::IpAddr) -> HeaderValue {
-    let value = match headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+    let value = match headers.get(&X_FORWARDED_FOR).and_then(|v| v.to_str().ok()) {
         Some(existing) if !existing.is_empty() => format!("{existing}, {ip}"),
         _ => ip.to_string(),
     };

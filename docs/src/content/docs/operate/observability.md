@@ -37,6 +37,7 @@ scrape_configs:
 | `qora_upstream_errors_total` | Counter for upstream proxy errors |
 | `qora_reloads_total` | Counter for published routing snapshots |
 | `qora_reload_errors_total` | Counter for rejected or failed reloads |
+| `qora_tls_passthrough_total` | Counter by `decision` (`local`, `upstream`, `reject`, `error`); a tunnel error can follow an earlier routing decision |
 | `qora_routes` | Gauge for active routing entries |
 | `qora_upstream_healthy` | Gauge by `route` and `endpoint`; emitted for configured health checks |
 
@@ -61,8 +62,32 @@ histogram_quantile(
 )
 ```
 
+The histogram measures time inside Qora. A client benchmark can also include
+network delays and time waiting for a scheduled request. Compare both when
+[tuning worker counts](../runbook/#choose-worker-counts).
+
+Server errors per second by protocol:
+
+```text
+sum by (protocol) (rate(qora_http_requests_total{class="5xx"}[5m]))
+```
+
 Checked endpoints currently unhealthy:
 
 ```text
 qora_upstream_healthy == 0
 ```
+
+Percentage of completed requests returning a 5xx, with a separate series
+for each protocol that received traffic:
+
+```text
+100 * sum by (protocol) (rate(qora_http_requests_total{class="5xx"}[5m]))
+  / sum by (protocol) (rate(qora_http_requests_total[5m]))
+```
+
+Check `up{job="qora"}` separately. A stopped proxy produces no fresh
+application samples. Detect rejected configuration changes with
+`increase(qora_reload_errors_total[10m]) > 0`. A single publication can
+skip more than one discovered route, so the error count is not a count
+of deploy attempts. Correlate with the [diagnostic procedure](../diagnostics/).

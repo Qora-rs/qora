@@ -132,6 +132,9 @@ there is no implicit unnamed route, so each route needs its own
 | `qora.middleware.<name>.<option>` | Middleware option value |
 | `qora.routes.<name>.<field>` | Named route; `<field>` accepts the same keys without `qora.` |
 
+See [attach a WASM filter](../plugins/#attach-a-wasm-filter) for a shared
+module with a per-route phase override and SHA-256 verification.
+
 Lists may be comma-separated (`qora.rules.methods: GET,POST`) or indexed
 (`qora.middleware.cors.origins.0: https://a.test`). Booleans accept
 `true`/`false` (and `1`/`0`, `yes`/`no`, `on`/`off`).

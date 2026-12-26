@@ -28,6 +28,55 @@ fn bench_lookup(router: &Router, requests: &[Uri]) -> f64 {
     start.elapsed().as_secs_f64() * 1e9 / requests.len() as f64
 }
 
+fn wildcard_sample(count: usize, registry: &MiddlewareRegistry) -> serde_json::Value {
+    let specs: Vec<_> = (0..count)
+        .map(|i| RouteSpec {
+            id: Some(format!("route-{i}")),
+            host: HostList::One(format!("*.h{i:05}.test")),
+            path: Some("/".into()),
+            upstream: Some("http://127.0.0.1:9000".into()),
+            ..Default::default()
+        })
+        .collect();
+    let compiled = compile(&specs, registry, CompileOptions::default());
+    assert_eq!(compiled.route_count, count);
+    let hosts = |prefix| {
+        (0..BATCH)
+            .map(|step| format!("api.{prefix}{:05}.test", step * 7919 % count))
+            .collect::<Vec<_>>()
+    };
+    let hits = hosts("h");
+    let misses = hosts("x");
+    let uri = Uri::from_static("/");
+    let headers = HeaderMap::new();
+    let lookup = |host: &str| {
+        compiled.router.resolve_request(
+            Some(host),
+            &uri,
+            &Method::GET,
+            &headers,
+            EntryPoint::Http,
+            None,
+        )
+    };
+    assert_eq!(&*lookup(&hits[0]).unwrap().id, "route-0");
+    assert!(lookup(&misses[0]).is_none());
+    let measure = |names: &[String]| {
+        let start = Instant::now();
+        for host in names {
+            drop(black_box(lookup(black_box(host))));
+        }
+        start.elapsed().as_secs_f64() * 1e9 / names.len() as f64
+    };
+    let mut hit_ns = Vec::new();
+    let mut miss_ns = Vec::new();
+    for _ in 0..REPEATS {
+        hit_ns.push(measure(&hits));
+        miss_ns.push(measure(&misses));
+    }
+    json!({"hosts": count, "hit_ns": hit_ns, "miss_ns": miss_ns})
+}
+
 fn main() {
     let registry = MiddlewareRegistry::default();
     let mut samples = Vec::new();
@@ -96,17 +145,27 @@ fn main() {
             bench_lookup(&router, &misses);
             let mut hit_ns = Vec::with_capacity(REPEATS);
             let mut miss_ns = Vec::with_capacity(REPEATS);
+            let mut compile_ns = Vec::with_capacity(REPEATS);
             for _ in 0..REPEATS {
                 hit_ns.push(bench_lookup(&router, &hits));
                 miss_ns.push(bench_lookup(&router, &misses));
             }
+            for _ in 0..REPEATS {
+                let start = Instant::now();
+                let snapshot = compile(&specs, &registry, CompileOptions::default());
+                compile_ns.push(start.elapsed().as_nanos());
+                assert_eq!(snapshot.route_count, count);
+            }
             samples.push(json!({
                 "profile": profile, "paths": count, "hit_ns": hit_ns, "miss_ns": miss_ns,
+                "compile_ns": compile_ns,
             }));
         }
     }
+    let wildcard_hosts = PATH_COUNTS.map(|count| wildcard_sample(count, &registry));
     let data = json!({
         "calls_per_sample": BATCH, "repetitions": REPEATS, "samples": samples,
+        "wildcard_hosts": wildcard_hosts,
     });
     println!("{}", serde_json::to_string_pretty(&data).unwrap());
 }

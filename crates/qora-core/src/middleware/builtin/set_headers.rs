@@ -31,6 +31,16 @@ pub struct HeaderRules {
 }
 
 impl Middleware for HeaderRules {
+    fn contract(&self, request: bool) -> Option<crate::middleware::v1::Contract> {
+        use crate::middleware::v1::{Contract, Write};
+        let rule = if request {
+            &self.request
+        } else {
+            &self.response
+        };
+        (!rule.set.is_empty() || !rule.remove.is_empty())
+            .then(|| Contract::new(&[], &[Write::Headers]))
+    }
     #[inline]
     fn name(&self) -> &'static str {
         "headers"

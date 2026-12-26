@@ -80,19 +80,22 @@ impl QoraProxy {
         } else {
             String::new()
         };
-        let addr = self
-            .resolver
-            .resolve(&endpoint.authority, &endpoint.host, endpoint.port)
-            .await
-            .map_err(|err| {
-                let mut error = pingora::Error::because(
-                    pingora::ErrorType::ConnectNoRoute,
-                    format!("resolve {}", endpoint.authority),
-                    err,
-                );
-                error.as_up();
-                error
-            })?;
+        let addr = if let Some(ip) = endpoint.ip {
+            std::net::SocketAddr::new(ip, endpoint.port)
+        } else {
+            self.resolver
+                .resolve(&endpoint.authority, &endpoint.host, endpoint.port)
+                .await
+                .map_err(|err| {
+                    let mut error = pingora::Error::because(
+                        pingora::ErrorType::ConnectNoRoute,
+                        format!("resolve {}", endpoint.authority),
+                        err,
+                    );
+                    error.as_up();
+                    error
+                })?
+        };
         let mut peer = Box::new(HttpPeer::new(addr, route.upstream.is_tls(), sni));
         peer.options.connection_timeout = Some(route.timeout.min(Duration::from_secs(5)));
         peer.options.read_timeout = Some(route.timeout);

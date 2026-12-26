@@ -19,6 +19,22 @@ Qora keeps the last valid routing snapshot when a reload is rejected. If you
 rotate PEMs at the same path, update the YAML file's modification time so Qora
 re-reads the certificate files.
 
+## Choose worker counts
+
+1. Record your CPU quota, typical response size, connection count and
+   concurrent streams per connection. Keep the origin and traffic mix fixed.
+2. Set `runtime.threads` for HTTP/1.1 and HTTP/2, then vary
+   `runtime.quic_threads` for HTTP/3. Restart after each change. Test both a
+   single busy QUIC connection and several independent connections.
+3. Warm up each configuration. Compare successful requests per second, p99,
+   CPU time per request and memory after sustained traffic. Pick the smallest
+   setting that meets your latency and throughput targets.
+
+On Linux, read `Pss:` from `/proc/PID/smaps_rollup` once per process.
+Include every worker process when comparing multiprocess services. Reading
+the same address space once per thread would overcount it. See the
+[worker measurements](../worker-benchmark/#how-memory-was-counted) for an example.
+
 ## Troubleshooting
 
 | Symptom | Check |

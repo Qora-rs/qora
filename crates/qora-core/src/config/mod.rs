@@ -10,7 +10,7 @@ pub use model::{
     parse_bool, AccessSpec, AcmeChallenge, AcmeConfig, CertSpec, CircuitBreakerSpec,
     DigestAuthSpec, DockerConfig, FileConfig, ForwardAuthSpec, HealthCheckSpec, HostList,
     HttpRedirect, Listeners, LoadBalance, LogConfig, MatchKind, MetricsConfig, MiddlewareSpec,
-    PathRewrite, RouteRules, RouteSpec, RuntimeConfig, SelfSignedConfig, StickyCookieSpec,
-    TlsConfig, TlsPassthrough, UnknownSni, UpstreamTlsSpec,
+    PathRewrite, PluginPolicy, PluginService, PluginSource, RouteRules, RouteSpec, RuntimeConfig,
+    SelfSignedConfig, StickyCookieSpec, TlsConfig, TlsPassthrough, UnknownSni, UpstreamTlsSpec,
 };
 pub use value::{from_value, ConfigValue, ConfigValueError};

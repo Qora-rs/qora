@@ -15,8 +15,8 @@ use crate::route::host_is_lowercase;
 #[derive(Clone, Default)]
 pub struct CertMap {
     exact: HashMap<Box<str>, Arc<CertifiedKey>>,
-    /// Lower-case suffixes without the leading `*.`, longest first.
-    wildcards: Vec<(Box<str>, Arc<CertifiedKey>)>,
+    /// TLS wildcards match exactly one label, so only one suffix is eligible.
+    wildcards: HashMap<Box<str>, Arc<CertifiedKey>>,
     default: Option<Arc<CertifiedKey>>,
     provided: Vec<String>,
 }
@@ -42,16 +42,11 @@ impl CertMap {
         for host in hosts {
             let host = host.to_ascii_lowercase();
             if let Some(suffix) = host.strip_prefix("*.") {
-                if let Some(existing) = self.wildcards.iter_mut().find(|(s, _)| &**s == suffix) {
-                    existing.1 = key.clone();
-                } else {
-                    self.wildcards.push((suffix.into(), key.clone()));
-                }
+                self.wildcards.insert(suffix.into(), key.clone());
             } else {
                 self.exact.insert(host.into(), key.clone());
             }
         }
-        self.wildcards.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
     }
 
     pub fn insert_provided(&mut self, hosts: &[String], key: Arc<CertifiedKey>) {
@@ -93,44 +88,34 @@ impl CertMap {
     }
 
     pub fn resolve_name(&self, name: &str) -> Option<Arc<CertifiedKey>> {
+        self.find_name(name).cloned()
+    }
+
+    fn find_name(&self, name: &str) -> Option<&Arc<CertifiedKey>> {
         if host_is_lowercase(name) {
             return self.find_lower(name);
-        } else if name.len() <= 255 {
-            let mut buf = [0u8; 255];
-            for (slot, byte) in buf.iter_mut().zip(name.bytes()) {
-                *slot = byte.to_ascii_lowercase();
-            }
-            if let Ok(lower) = std::str::from_utf8(&buf[..name.len()]) {
-                if let Some(key) = self.find_lower(lower) {
-                    return Some(key);
-                }
-            }
         }
-        None
+        let mut buf = [0u8; 255];
+        let lower = buf.get_mut(..name.len())?;
+        lower.copy_from_slice(name.as_bytes());
+        lower.make_ascii_lowercase();
+        self.find_lower(std::str::from_utf8(lower).ok()?)
     }
 
     /// `name` has a CA-issued certificate (exact or wildcard; leaf + chain, i.e. ACME or a provided
     /// bundle). Self-signed ones (a lone leaf) and the default fallback do not count: a browser
     /// would reject them, so plain HTTP must not be redirected to them.
     pub fn has_issued(&self, name: &str) -> bool {
-        self.find_lower(&name.to_ascii_lowercase())
-            .is_some_and(|key| key.cert.len() > 1)
+        self.find_name(name).is_some_and(|key| key.cert.len() > 1)
     }
 
     #[inline]
-    fn find_lower(&self, name: &str) -> Option<Arc<CertifiedKey>> {
+    fn find_lower(&self, name: &str) -> Option<&Arc<CertifiedKey>> {
         if let Some(key) = self.exact.get(name) {
-            return Some(key.clone());
+            return Some(key);
         }
-        for (suffix, key) in self.wildcards.iter() {
-            if name
-                .split_once('.')
-                .is_some_and(|(_, tail)| tail == suffix.as_ref())
-            {
-                return Some(key.clone());
-            }
-        }
-        None
+        let (_, tail) = name.split_once('.')?;
+        self.wildcards.get(tail)
     }
 
     pub fn len(&self) -> usize {
@@ -246,6 +231,28 @@ mod tests {
         assert!(map.resolve(Some("other.test")).is_some());
         assert!(map.resolve(None).is_some());
         assert!(map.resolve(Some("API.EXAMPLE.COM")).is_some());
+    }
+
+    #[test]
+    fn wildcard_replacement_preserves_exact_certificate() {
+        let exact = key();
+        let replacement = key();
+        let mut map = CertMap::new();
+        map.insert(
+            &["*.example.com".into(), "api.example.com".into()],
+            exact.clone(),
+        );
+        map.insert(&["*.EXAMPLE.COM".into()], replacement.clone());
+        assert_eq!(map.len(), 2);
+        assert!(Arc::ptr_eq(
+            &map.resolve_name("api.example.com").unwrap(),
+            &exact
+        ));
+        assert!(Arc::ptr_eq(
+            &map.resolve_name("foo.example.com").unwrap(),
+            &replacement
+        ));
+        assert!(map.resolve_name("deep.foo.example.com").is_none());
     }
 
     #[test]

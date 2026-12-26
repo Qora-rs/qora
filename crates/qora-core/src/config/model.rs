@@ -24,6 +24,7 @@ fn default_cert_days() -> u32 {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct FileConfig {
+    pub plugins: PluginPolicy,
     pub listeners: Listeners,
     pub tls: TlsConfig,
     pub docker: DockerConfig,
@@ -35,6 +36,31 @@ pub struct FileConfig {
     pub middlewares: Vec<MiddlewareSpec>,
     /// Static routes. Docker-discovered routes are merged with these.
     pub routes: Vec<RouteSpec>,
+}
+
+/// Trust boundaries are configured by the operator, never by Docker labels.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PluginPolicy {
+    pub allowed_hosts: Vec<String>,
+    pub cache_dir: Option<PathBuf>,
+    pub services: std::collections::BTreeMap<String, PluginService>,
+    pub sources: std::collections::BTreeMap<String, PluginSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSource {
+    pub url: String,
+    pub refresh_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginService {
+    pub capnp: Option<std::net::SocketAddr>,
+    pub grpc: Option<std::net::SocketAddr>,
+    pub timeout_ms: Option<u64>,
 }
 
 /// Listening sockets. `https` and `quic` share the same port in the default
@@ -332,7 +358,7 @@ impl Default for MetricsConfig {
 }
 
 /// Path match kind.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, Eq, PartialEq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum MatchKind {
     /// Match the prefix on a path segment boundary (`/api` matches `/api` and
@@ -448,7 +474,7 @@ impl Default for RouteSpec {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RouteRules {
     pub priority: i32,

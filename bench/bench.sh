@@ -122,7 +122,8 @@ run_h3() {
   local name=$1 url=$2 port=$3
   echo "-- HTTP/3 $name $url" | tee -a "$RESULTS/h3.txt"
   for rep in $(seq 1 "$REPS"); do
-    "$BIN/h3load" --connect "127.0.0.1:$port" -n 400000 -c 256 -C "${H3_CONNS:-16}" "$url" 2>&1 | tee "$RESULTS/h3-$name-$rep.txt" | tee -a "$RESULTS/h3.txt"
+    "$BIN/h3load" --connect "127.0.0.1:$port" --latency --expect-bytes 128 \
+      -n 400000 -c 256 -C "${H3_CONNS:-16}" "$url" 2>&1 | tee "$RESULTS/h3-$name-$rep.txt" | tee -a "$RESULTS/h3.txt"
   done
   echo -n "  median requests/sec: "
   sed -n 's/.* = \([0-9]*\) req\/s.*/\1/p' "$RESULTS"/h3-$name-*.txt | median | tee -a "$RESULTS/h3.txt"

@@ -20,7 +20,7 @@ pub trait HeaderView {
 
 /// Mutable header access. Implementations must be cheap: this is on the
 /// request hot path.
-pub trait HeaderViewMut: HeaderView {
+pub trait HeaderViewMut: HeaderView + Send {
     /// Insert `value`, replacing previous values.
     fn set_header(&mut self, name: HeaderName, value: HeaderValue) -> Option<HeaderValue>;
     /// Remove all values for `name`.
@@ -114,6 +114,8 @@ impl ImmediateResponse {
 
 /// Result of a request middleware.
 pub enum Decision {
+    Rewrite(http::uri::PathAndQuery),
+    Reroute(http::uri::PathAndQuery),
     /// Continue with the next middleware and finally the upstream.
     Continue,
     /// Send this response immediately.

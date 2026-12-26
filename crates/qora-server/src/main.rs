@@ -3,7 +3,12 @@ mod discovery;
 mod h3_proxy;
 mod metrics;
 mod pingora_frontend;
+mod plugins;
 mod policy;
+#[path = "plugins/rpc/generated/hook_capnp.rs"]
+#[rustfmt::skip]
+#[allow(clippy::all, dead_code)]
+mod hook_capnp;
 mod security;
 
 use std::path::PathBuf;

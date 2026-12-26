@@ -9,6 +9,11 @@ pub struct Endpoint {
     pub port: u16,
     /// `host:port`, precomputed for the H3 client's absolute URI.
     pub authority: Box<str>,
+    /// Parsed authority reused when building H3 absolute request URIs.
+    pub uri_authority: http::uri::Authority,
+    /// Literal upstream IP parsed at compile time, avoiding a per-request
+    /// address parse on the Pingora peer path.
+    pub ip: Option<std::net::IpAddr>,
     pub healthy: AtomicBool,
     pub cookie_id: Box<str>,
     pub latency_us: AtomicU64,
@@ -50,7 +55,15 @@ pub fn parse_upstream(url: &str) -> Result<(Endpoint, &'static str), String> {
     if uri.query().is_some() {
         return Err("upstream query is not supported".to_string());
     }
+    let ip = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok();
     let authority = format!("{host}:{port}");
+    let uri_authority = authority
+        .parse()
+        .map_err(|err| format!("invalid authority: {err}"))?;
     let mut id = DefaultHasher::new();
     authority.hash(&mut id);
     Ok((
@@ -58,10 +71,28 @@ pub fn parse_upstream(url: &str) -> Result<(Endpoint, &'static str), String> {
             host: host.to_string().into_boxed_str(),
             port,
             authority: authority.into_boxed_str(),
+            uri_authority,
+            ip,
             healthy: AtomicBool::new(true),
             cookie_id: format!("{:016x}", id.finish()).into(),
             latency_us: AtomicU64::new(0),
         },
         scheme,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uri_authority_includes_default_port() {
+        for (url, expected) in [
+            ("https://example.org", "example.org:443"),
+            ("h2c://[::1]", "[::1]:80"),
+        ] {
+            let (endpoint, _) = parse_upstream(url).unwrap();
+            assert_eq!(endpoint.uri_authority.as_str(), expected);
+        }
+    }
 }

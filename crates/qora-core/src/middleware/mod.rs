@@ -1,8 +1,6 @@
 //! Middleware foundation.
 //!
-//! Middleware is deliberately synchronous and allocation-light: it runs on the
-//! request hot path of both front-ends. Anything that needs to await belongs in
-//! the front-end (proxy) layer, not here.
+//! Native hooks run inline. Only middleware doing asynchronous work boxes a future.
 //!
 //! New middleware is registered through [`MiddlewareRegistry::register`], so a
 //! deployment can add its own rules without touching the router.
@@ -16,11 +14,36 @@ use crate::error::MiddlewareError;
 use crate::request::{Decision, RequestView, ResponseView};
 
 pub mod builtin;
+pub mod contract;
+pub mod v1;
 
 use builtin::{cors, rate_limit, redirect, request_id, require_header, set_headers};
 
 /// A compiled middleware instance, shared by every request of a route.
 pub trait Middleware: Send + Sync + 'static {
+    /// Return None to skip this phase. Defaults preserve existing native hooks.
+    fn contract(&self, request: bool) -> Option<contract::Contract> {
+        use contract::{Contract, Read::*, Write};
+        Some(if request {
+            Contract::new(
+                &[Method, Path, Ip, Protocol, Headers],
+                &[Write::Headers, Write::Respond, Write::Context],
+            )
+        } else {
+            Contract::new(
+                &[Origin, Status, Protocol, Headers, Context],
+                &[Write::Headers, Write::Status],
+            )
+        })
+    }
+
+    fn body<'a>(
+        &'a self,
+        _event: v1::BodyEvent<'a>,
+        _ctx: &'a mut v1::Context,
+    ) -> v1::Hook<'a, Result<Option<bytes::Bytes>, MiddlewareError>> {
+        v1::Hook::Ready(Ok(None))
+    }
     /// Stable name used in diagnostics.
     fn name(&self) -> &'static str;
 
@@ -34,6 +57,23 @@ pub trait Middleware: Send + Sync + 'static {
     /// Inspect/mutate the upstream response headers.
     #[inline]
     fn on_response(&self, _resp: &mut ResponseView<'_>) {}
+
+    fn request<'a>(
+        &'a self,
+        req: &'a mut RequestView<'_>,
+        _ctx: &'a mut v1::Context,
+    ) -> v1::Hook<'a, Decision> {
+        v1::Hook::Ready(self.on_request(req))
+    }
+
+    fn response<'a>(
+        &'a self,
+        resp: &'a mut ResponseView<'_>,
+        _ctx: &'a mut v1::Context,
+    ) -> v1::Hook<'a, Result<(), MiddlewareError>> {
+        self.on_response(resp);
+        v1::Hook::Ready(Ok(()))
+    }
 }
 
 type Factory =
@@ -83,7 +123,7 @@ impl MiddlewareRegistry {
 }
 
 /// Parse middleware options, mapping serde errors to [`MiddlewareError`].
-pub(crate) fn parse_options<T>(name: &str, options: &ConfigValue) -> Result<T, MiddlewareError>
+pub fn parse_options<T>(name: &str, options: &ConfigValue) -> Result<T, MiddlewareError>
 where
     T: serde::de::DeserializeOwned + Default,
 {

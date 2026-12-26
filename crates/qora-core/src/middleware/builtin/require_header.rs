@@ -22,6 +22,10 @@ pub struct RequireHeader {
 }
 
 impl Middleware for RequireHeader {
+    fn contract(&self, request: bool) -> Option<crate::middleware::v1::Contract> {
+        use crate::middleware::v1::{Contract, Read, Write};
+        request.then(|| Contract::new(&[Read::Headers], &[Write::Respond]))
+    }
     #[inline]
     fn name(&self) -> &'static str {
         "require_header"

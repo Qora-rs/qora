@@ -10,6 +10,7 @@ pub fn header_value(secs: u64) -> Option<HeaderValue> {
 
 /// The cache key is the URL, so credentials must split cache entries.
 pub const VARY: &str = "Authorization, Cookie";
+pub const VARY_VALUE: HeaderValue = HeaderValue::from_static(VARY);
 
 /// GET only; a GET carrying a body (Content-Length > 0 or Transfer-Encoding)
 /// is never cached because the body is part of the request identity.
@@ -34,7 +35,7 @@ pub fn response_eligible(status: StatusCode, headers: &HeaderMap) -> bool {
 pub fn apply(status: StatusCode, headers: &mut HeaderMap, cache_control: &HeaderValue) {
     if response_eligible(status, headers) {
         headers.insert(header::CACHE_CONTROL, cache_control.clone());
-        headers.append(header::VARY, HeaderValue::from_static(VARY));
+        headers.append(header::VARY, VARY_VALUE.clone());
     }
 }
 

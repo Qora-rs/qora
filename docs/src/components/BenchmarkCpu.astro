@@ -1,6 +1,6 @@
 ---
 import BenchmarkChart from './BenchmarkChart.astro';
-import { coreRuns } from '../data/proxy-2026-12-01.json';
+import { coreRuns } from '../data/proxy-2026-12-26.json';
 import { format, linearTicks, median, targets } from '../lib/benchmarks';
 
 interface Props {
@@ -40,7 +40,7 @@ const speedup = (value: number | null, baseline: number | null) => baseline && v
         <tr>
           <th scope="col">Proxy</th><th scope="col">Cores</th><th scope="col">OK/s</th>
           <th scope="col">Speedup</th><th scope="col">p99 (ms)</th>
-          <th scope="col">CPU used</th><th scope="col">Peak MiB</th>
+          <th scope="col">CPU cores</th><th scope="col">µs CPU/OK</th><th scope="col">Peak MiB</th>
         </tr>
       </thead>
       <tbody>
@@ -54,6 +54,7 @@ const speedup = (value: number | null, baseline: number | null) => baseline && v
                 <td>{speedup(rps, oneCore)}</td>
                 <td>{format(median(samples.map((row) => row.latency_ms.p99)))}</td>
                 <td>{format(median(samples.map((row) => row.proxy_cores)), 2)}</td>
+                <td>{format(median(samples.map((row) => row.cpu_us_per_ok)), 2)}</td>
                 <td>{format(median(samples.map((row) => row.memory_peak_mib)))}</td>
               </tr>
             );

@@ -148,6 +148,14 @@ impl Reloader {
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return false;
                 }
+                if loaded.config.plugins != self.state.config.plugins {
+                    warn!("configuration reload rejected: plugin trust policy changes require restart");
+                    self.state
+                        .metrics
+                        .reload_errors
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return false;
+                }
                 if loaded.config.listeners.named != self.state.config.listeners.named
                     || loaded.config.listeners.proxy_protocol
                         != self.state.config.listeners.proxy_protocol
@@ -313,6 +321,14 @@ impl Reloader {
         let errors = result.errors.len();
         let route_count = result.route_count;
         for error in &result.errors {
+            if matches!(error.kind, qora_core::RouteError::Middleware(_)) {
+                warn!("middleware activation failed; retaining previous router: {error}");
+                self.state
+                    .metrics
+                    .reload_errors
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
             warn!("route skipped: {error}");
         }
         let hosts = result.hosts.clone();

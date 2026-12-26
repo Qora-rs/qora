@@ -50,16 +50,19 @@ pub struct CompileResult {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum HostKey {
-    Exact(Box<str>),
-    Wildcard(Box<str>),
+    Exact(Arc<str>),
+    Wildcard(Arc<str>),
     Default,
 }
 
 impl HostKey {
+    #[inline]
     pub fn matches(&self, host: Option<&str>) -> bool {
         match self {
             Self::Default => true,
-            Self::Exact(expected) => host.is_some_and(|host| host.eq_ignore_ascii_case(expected)),
+            Self::Exact(expected) => {
+                host.is_some_and(|host| host == &**expected || host.eq_ignore_ascii_case(expected))
+            }
             Self::Wildcard(suffix) => host.is_some_and(|host| {
                 let offset = host.len().saturating_sub(suffix.len());
                 offset > 0
@@ -70,7 +73,6 @@ impl HostKey {
             }),
         }
     }
-    #[inline]
     fn key(&self) -> &str {
         match self {
             Self::Exact(host) | Self::Wildcard(host) => host,
@@ -101,15 +103,15 @@ pub fn compile(
     options: CompileOptions,
 ) -> CompileResult {
     let mut errors = Vec::new();
-    let mut exact: HashMap<Box<str>, PathRouterBuilder> = HashMap::new();
-    let mut wildcard: HashMap<Box<str>, PathRouterBuilder> = HashMap::new();
+    let mut exact: HashMap<Arc<str>, PathRouterBuilder> = HashMap::new();
+    let mut wildcard: HashMap<Arc<str>, PathRouterBuilder> = HashMap::new();
     let mut default: Option<PathRouterBuilder> = None;
-    let mut seen: HashSet<(String, String, u8)> = HashSet::new();
+    let mut seen = HashSet::new();
     let mut cert_hosts: BTreeSet<String> = BTreeSet::new();
     let mut route_count = 0usize;
     let mut routes = Vec::new();
     let mut conditional = Vec::new();
-    let mut conditional_keys = Vec::new();
+    let mut conditional_keys = HashSet::new();
 
     let mut global_compression: Option<CompressionPolicy> = None;
     let mut global_middlewares: Vec<Arc<dyn Middleware>> =
@@ -161,23 +163,7 @@ pub fn compile(
             }
         };
 
-        let kind_byte = match prepared.kind {
-            MatchKind::Prefix => 0,
-            MatchKind::Exact => 1,
-        };
         if let Some(spec_rules) = &spec.rules {
-            let key = (&prepared.hosts, &prepared.path, prepared.kind, spec_rules);
-            if conditional_keys
-                .iter()
-                .any(|(hosts, path, kind, rules)| (hosts, path, *kind, *rules) == key)
-            {
-                errors.push(CompileError {
-                    id: prepared.route.id.to_string(),
-                    origin: prepared.route.origin.to_string(),
-                    kind: RouteError::InvalidRule("duplicate conditional route".into()),
-                });
-                continue;
-            }
             let rules = match Rules::compile(spec_rules) {
                 Ok(rules) => rules,
                 Err(kind) => {
@@ -189,17 +175,24 @@ pub fn compile(
                     continue;
                 }
             };
-            conditional_keys.push((
+            if !conditional_keys.insert((
                 prepared.hosts.clone(),
                 prepared.path.clone(),
                 prepared.kind,
                 spec_rules,
-            ));
+            )) {
+                errors.push(CompileError {
+                    id: prepared.route.id.to_string(),
+                    origin: prepared.route.origin.to_string(),
+                    kind: RouteError::InvalidRule("duplicate conditional route".into()),
+                });
+                continue;
+            }
             cert_hosts.extend(prepared.hosts.iter().filter_map(HostKey::cert_name));
             routes.push(prepared.route.clone());
             conditional.push(ConditionalRoute {
-                hosts: prepared.hosts,
-                path: prepared.path,
+                hosts: prepared.hosts.into_boxed_slice(),
+                path: prepared.path.into_boxed_str(),
                 kind: prepared.kind,
                 rules,
                 route: prepared.route,
@@ -209,13 +202,13 @@ pub fn compile(
         }
         let mut inserted = false;
         for host in &prepared.hosts {
-            let duplicate_key = (host.key().to_string(), prepared.path.clone(), kind_byte);
+            let duplicate_key = (host.key().to_owned(), prepared.path.clone(), prepared.kind);
             if !seen.insert(duplicate_key) {
                 errors.push(CompileError {
                     id: prepared.route.id.to_string(),
                     origin: prepared.route.origin.to_string(),
                     kind: RouteError::Duplicate {
-                        host: host.key().to_string(),
+                        host: host.key().to_owned(),
                         path: prepared.path.clone(),
                     },
                 });
@@ -249,11 +242,13 @@ pub fn compile(
         }
     }
 
+    drop(seen);
+    drop(conditional_keys);
     let exact = exact
         .into_iter()
         .map(|(host, builder)| {
             (
-                host,
+                host.to_string().into_boxed_str(),
                 HostRoutes {
                     paths: builder.build(),
                 },
@@ -264,7 +259,7 @@ pub fn compile(
         .into_iter()
         .map(|(suffix, builder)| {
             (
-                suffix,
+                suffix.to_string().into_boxed_str(),
                 HostRoutes {
                     paths: builder.build(),
                 },
@@ -435,11 +430,7 @@ fn prepare(
         .id
         .clone()
         .unwrap_or_else(|| {
-            let hosts = hosts
-                .iter()
-                .map(|host| host.key().to_string())
-                .collect::<Vec<_>>()
-                .join(",");
+            let hosts = hosts.iter().map(HostKey::key).collect::<Vec<_>>().join(",");
             format!("{hosts}|{path}|{:?}", spec.match_kind)
         })
         .into();
@@ -457,6 +448,16 @@ fn prepare(
             Some(path.clone().into())
         } else {
             None
+        },
+        plan: if middlewares.is_empty() {
+            static EMPTY: std::sync::LazyLock<Arc<crate::middleware::contract::Plan>> =
+                std::sync::LazyLock::new(Arc::default);
+            EMPTY.clone()
+        } else {
+            Arc::new(
+                crate::middleware::contract::Plan::compile(&middlewares)
+                    .map_err(RouteError::Middleware)?,
+            )
         },
         middlewares: middlewares.into(),
         compression,
@@ -536,12 +537,12 @@ fn normalize_route_host(raw: &str) -> Result<HostKey, RouteError> {
         {
             return Err(invalid("invalid wildcard suffix"));
         }
-        return Ok(HostKey::Wildcard(suffix.into()));
+        return Ok(HostKey::Wildcard(Arc::from(suffix)));
     }
     if invalid_chars(host) {
         return Err(invalid("contains invalid characters"));
     }
-    Ok(HostKey::Exact(host.into()))
+    Ok(HostKey::Exact(Arc::from(host)))
 }
 
 fn normalize_path(path: &str) -> Result<String, RouteError> {
@@ -823,5 +824,142 @@ mod tests {
                 .as_deref(),
             Some("/api")
         );
+    }
+
+    #[test]
+    fn conditional_duplicate_keys_include_rule_contents() {
+        let mut get = spec("api.example.com", "/", "http://127.0.0.1:1");
+        get.rules = Some(crate::config::RouteRules {
+            methods: vec!["GET".into()],
+            ..Default::default()
+        });
+        let mut post = get.clone();
+        post.id = Some("post".into());
+        post.rules.as_mut().unwrap().methods = vec!["POST".into()];
+        let result = compile(
+            &[get.clone(), post, get],
+            &MiddlewareRegistry::default(),
+            CompileOptions::default(),
+        );
+        assert_eq!(result.route_count, 2);
+        assert_eq!(result.errors.len(), 1);
+        assert!(
+            matches!(&result.errors[0].kind, RouteError::InvalidRule(msg) if msg == "duplicate conditional route")
+        );
+        let found = result
+            .router
+            .resolve_request(
+                Some("api.example.com"),
+                &"/".parse().unwrap(),
+                &http::Method::POST,
+                &http::HeaderMap::new(),
+                crate::route::EntryPoint::Http,
+                None,
+            )
+            .unwrap();
+        assert_eq!(found.id.as_ref(), "post");
+    }
+
+    #[test]
+    fn conditional_method_mask_handles_custom_methods() {
+        let route = |path: &str, methods: &[&str]| RouteSpec {
+            id: Some(format!("{path}|{}", methods.join(","))),
+            rules: Some(crate::config::RouteRules {
+                methods: methods.iter().map(|method| method.to_string()).collect(),
+                ..Default::default()
+            }),
+            ..spec("api.example.com", path, "http://127.0.0.1:1")
+        };
+        let compiled = compile(
+            &[route("/a", &["GET", "BREW"]), route("/b", &[])],
+            &MiddlewareRegistry::default(),
+            CompileOptions::default(),
+        );
+        assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
+        let resolve = |path: &str, method: &str| {
+            compiled
+                .router
+                .resolve_request(
+                    Some("api.example.com"),
+                    &path.parse().unwrap(),
+                    &http::Method::from_bytes(method.as_bytes()).unwrap(),
+                    &http::HeaderMap::new(),
+                    crate::route::EntryPoint::Http,
+                    None,
+                )
+                .map(|route| route.id.to_string())
+        };
+        assert!(resolve("/a", "GET").is_some());
+        assert!(resolve("/a", "BREW").is_some());
+        assert!(resolve("/a", "POST").is_none());
+        assert!(resolve("/b", "POST").is_some());
+    }
+
+    #[test]
+    fn hashed_conditional_indexes_keep_exact_prefix_and_fallback_order() {
+        let conditional =
+            |id: String, path: String, match_kind: MatchKind, priority: i32| RouteSpec {
+                id: Some(id),
+                match_kind,
+                rules: Some(crate::config::RouteRules {
+                    priority,
+                    methods: vec!["GET".into()],
+                    ..Default::default()
+                }),
+                ..spec("api.example.com", &path, "http://127.0.0.1:1")
+            };
+        let mut specs = Vec::new();
+        for index in 0..100 {
+            specs.push(conditional(
+                format!("exact-{index}"),
+                format!("/e/{index:03}"),
+                MatchKind::Exact,
+                0,
+            ));
+            specs.push(conditional(
+                format!("prefix-{index}"),
+                format!("/p/{index:03}"),
+                MatchKind::Prefix,
+                0,
+            ));
+        }
+        specs.push(conditional(
+            "fallback".into(),
+            "/".into(),
+            MatchKind::Prefix,
+            -1,
+        ));
+        let compiled = compile(
+            &specs,
+            &MiddlewareRegistry::default(),
+            CompileOptions::default(),
+        );
+        assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
+        let resolve = |path: &str, method: &http::Method| {
+            compiled
+                .router
+                .resolve_request(
+                    Some("API.EXAMPLE.COM:443"),
+                    &path.parse().unwrap(),
+                    method,
+                    &http::HeaderMap::new(),
+                    crate::route::EntryPoint::Http,
+                    None,
+                )
+                .map(|route| route.id.to_string())
+        };
+        assert_eq!(
+            resolve("/e/050", &http::Method::GET).as_deref(),
+            Some("exact-50")
+        );
+        assert_eq!(
+            resolve("/p/050/item", &http::Method::GET).as_deref(),
+            Some("prefix-50")
+        );
+        assert_eq!(
+            resolve("/p/999/item", &http::Method::GET).as_deref(),
+            Some("fallback")
+        );
+        assert_eq!(resolve("/e/050", &http::Method::POST), None);
     }
 }

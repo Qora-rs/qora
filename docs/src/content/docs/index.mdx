@@ -23,10 +23,21 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 ## What are you setting up?
 
 <CardGrid>
+  <LinkCard title="Upgrading to Qora 0.3.0" description="Review compatibility, stage a rollout and prepare rollback." href="./start/upgrade/" />
+  <LinkCard title="Documentation for AI" description="Download Markdown, find a section offline and return citations as JSON." href="./start/ai/" />
+  <LinkCard title="Rust middleware" description="Build a native filter, a WebAssembly guest and a Cap’n Proto service." href="./configure/rust-middleware/" />
+  <LinkCard title="Request lifecycle" description="Trace a request from listener selection through access checks to the origin." href="./start/architecture/" />
   <LinkCard title="Container deployment" description="Run the image, mount certificate state and decide how Qora reaches your origins." href="./start/deploy/" />
   <LinkCard title="Routing and balancing" description="Match requests, rewrite paths and distribute traffic across healthy origins." href="./configure/routing/" />
   <LinkCard title="Proxy recipes with labels" description="Copy Compose examples for routes, rewrites, middleware, auth, and replica discovery." href="./configure/label-recipes/" />
   <LinkCard title="TLS and certificates" description="Serve HTTP/3, issue certificates with ACME and configure client authentication." href="./configure/tls/" />
   <LinkCard title="Prometheus and liveness" description="Scrape request metrics and inspect which upstreams Qora sees." href="./operate/observability/" />
   <LinkCard title="Migration" description="Translate Traefik 1.7 configuration and validate the cutover." href="./start/migrate/" />
+</CardGrid>
+
+## Plan capacity
+
+<CardGrid>
+  <LinkCard title="Worker count and memory" description="Compare Qora and nginx across five worker settings, including CPU per request and memory across all workers." href="./operate/worker-benchmark/" />
+  <LinkCard title="Routing and CPU scaling" description="Measure lookup cost for up to 10,000 routes and compare throughput on dedicated cores." href="./operate/scaling-benchmark/" />
 </CardGrid>

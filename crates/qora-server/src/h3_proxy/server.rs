@@ -37,10 +37,20 @@ async fn serve_connection(
 ) -> anyhow::Result<()> {
     let h3_connection = h3_quinn::Connection::new(connection);
     let mut connection = h3::server::Connection::new(h3_connection).await?;
+    let runtime = &shared.state.config.runtime;
+    let forwarding = runtime.forwarded.then(|| forward::Forwarding {
+        trusted: runtime
+            .trusted_proxies
+            .iter()
+            .any(|net| net.contains(&remote.ip())),
+        address: http::HeaderValue::from_str(&remote.ip().to_string())
+            .expect("an IP address is visible ASCII"),
+    });
     loop {
         match connection.accept().await {
             Ok(Some(resolver)) => {
                 let shared = shared.clone();
+                let forwarding = forwarding.clone();
                 tokio::spawn(async move {
                     let (request, stream) = match resolver.resolve_request().await {
                         Ok(parts) => parts,
@@ -49,7 +59,8 @@ async fn serve_connection(
                             return;
                         }
                     };
-                    if let Err(err) = forward::handle(request, stream, remote, local, shared).await
+                    if let Err(err) =
+                        forward::handle(request, stream, remote, local, shared, forwarding).await
                     {
                         debug!("h3 stream error from {remote}: {err}");
                     }

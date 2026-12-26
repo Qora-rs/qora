@@ -1,0 +1,156 @@
+---
+title: Build middleware in Rust
+description: Compile and run native Rust, WebAssembly and Cap’n Proto filters against a local origin.
+---
+import { Code } from '@astrojs/starlight/components';
+import native from '../../../../../crates/qora-server/src/plugins/native/usage.rs?raw';
+import wasm from '../../../../../examples/middleware/wasm-counter/src/lib.rs?raw';
+import manifest from '../../../../../examples/middleware/wasm-counter/Cargo.toml?raw';
+import service from '../../../../../crates/qora-server/examples/capnp.rs?raw';
+
+Run these examples from a Qora checkout. You need the [build prerequisites](../../start/quickstart/),
+`rustup` and Python 3. The test starts an echo origin, Qora and a Rust RPC
+server, then stops all three. Leave loopback ports 49182 and 9701 free.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --locked -p qora-server --bin qora --example capnp
+cargo build --locked --release --target wasm32-unknown-unknown \
+  --manifest-path examples/middleware/wasm-counter/Cargo.toml
+python3 scripts/middleware-rust-smoke.py
+```
+
+Expect `Rust middleware examples passed`. The script contains the complete
+configuration and loads the WASM artifact from a temporary, hash-verified
+cache. The examples below show the actual source compiled by these commands.
+Change one threshold, rebuild that example and adjust its test assertion.
+
+## 1. Native: count trial requests
+
+The factory constructs a `Trial` once per registration in the chain. Each
+request with `x-plan: trial` increments one atomic counter shared by all
+workers using that instance. The first three requests reach the origin
+with `x-trial-use: 1`, `2`, `3`. The fourth receives 429. This example
+resets when the instance is rebuilt. Client-provided headers are easy to
+spoof; use a trusted identity for real quotas.
+
+<Code code={native} lang="rust" title="crates/qora-server/src/plugins/native/usage.rs" />
+
+To add your own filter, copy the file under `plugins/native/`, give it a
+new name, expose its module in `native/mod.rs` and call its `register`
+function in `plugins::registry`. Rebuild `qora` and reference the name:
+
+```yaml
+routes:
+  - path: /native
+    upstream: http://127.0.0.1:9000
+    middlewares: [trial]
+```
+
+`None` from `contract(false)` skips the response phase. For per-request
+values shared across phases use [typed context](../plugins/#write-native-rust-middleware).
+For periodically refreshed data see `plugins/native/snapshot.rs`.
+
+## 2. WASM: count by tenant and reroute
+
+Create a standalone `cdylib`. The empty workspace keeps the guest independent
+of native dependencies. Its only dependency parses JSON.
+
+<Code code={manifest} lang="toml" title="examples/middleware/wasm-counter/Cargo.toml" />
+<Code code={wasm} lang="rust" title="examples/middleware/wasm-counter/src/lib.rs" />
+
+Qora asks `qora_alloc` for space, writes the input, then calls
+`qora_request_v1`. The high 32 bits of the return value identify the result
+address and the low 32 bits hold its length. The result points to static
+bytes. Guest memory disappears after each invocation.
+
+```sh
+sha256sum examples/middleware/wasm-counter/target/wasm32-unknown-unknown/release/wasm_counter.wasm
+```
+
+For deployment, upload this file to an [allowed HTTPS host](../plugins/#attach-a-wasm-filter).
+Replace the URL and digest below. The host increments the key before invoking
+the guest, once per request hook, even if execution restarts with a larger fuel
+budget. Only the count crosses the boundary. Missing keys return zero.
+
+```yaml
+routes:
+  - path: /shop
+    upstream: http://127.0.0.1:8081
+    middlewares:
+      - wasm:
+          url: https://cdn.example.com/wasm_counter.wasm
+          sha256: "REPLACE_WITH_64_HEX_DIGITS"
+          counter: {header: x-tenant, ttl_secs: 60, max_keys: 512}
+          request:
+            reads: [counter]
+            writes: [headers, respond, reroute]
+  - path: /quota
+    upstream: http://127.0.0.1:8082
+```
+
+By default counts are scoped to a route. Set `counter.group: shop` on
+multiple routes with the same module digest, header and bounds to share a
+window. Docker labels use `qora.middleware.wasm.counter.group=shop`.
+The fourth use of a tenant within 60 seconds goes to `/quota`. Another
+tenant starts at one. Each fixed window starts on first use; keys expire
+lazily. The counter holds 1–4,096 keys of at most 128 bytes, with a TTL of
+1–86,400 seconds. A full table rejects a new key with 502. State lives
+in one process and can reset on reload. Use an external service for durable
+or cross-process quotas.
+
+## 3. Cap’n Proto: rewrite and tag the response
+
+The interface in `crates/qora-server/contracts/v1/hook.capnp` accepts JSON
+bytes. The example uses the checked-in Rust bindings. Implement `invoke`,
+read `input`, set `output` and return `Ok(())`. A Tokio local executor
+keeps Cap’n Proto capabilities on one thread.
+
+<Code code={service} lang="rust" title="crates/qora-server/examples/capnp.rs" />
+
+Run `cargo run --locked -p qora-server --example capnp` in a separate
+terminal. Replace `routes` in the quick-start configuration with the
+following two top-level sections. Leave the origin on port 9000 running
+and restart Qora. The service listens on loopback.
+
+```yaml
+plugins:
+  services:
+    policy: {capnp: "127.0.0.1:9701"}
+routes:
+  - path: /rpc
+    upstream: http://127.0.0.1:9000
+    middlewares:
+      - external:
+          service: policy
+          headers: [x-plan]
+          request: {reads: [headers], writes: [rewrite, context]}
+          response: {reads: [context], writes: [headers]}
+```
+
+With Qora listening on port 8080, run
+`curl -i -H 'x-plan: trial' http://127.0.0.1:8080/rpc`.
+The upstream receives `/trial` and the response includes `x-policy: trial`.
+Remove the header to keep `/rpc` unchanged. The service receives only the
+selected fields in each [phase](../plugins/#declare-inputs-and-outputs).
+
+### Modify bytes in both directions
+
+The same server uppercases ASCII in body events. Add this item under
+`routes` and point it at a POST echo origin. `request_body` arrives once,
+then `response_body` arrives in chunks. ASCII case conversion works on
+arbitrary chunk boundaries. For a JSON document use `buffered` instead.
+
+```yaml
+- path: /body
+  upstream: http://127.0.0.1:8081
+  middlewares:
+    - external:
+        service: policy
+        request: {reads: [body], writes: [body], body: buffered, limit: 4096}
+        response: {reads: [body], writes: [body], body: stream}
+```
+
+`curl --data-binary 'hello' http://127.0.0.1:8080/body` should return
+`HELLO` from an echo origin. The [body contract](../plugins/#body-events)
+explains limits, final events and error handling.

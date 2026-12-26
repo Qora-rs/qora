@@ -26,13 +26,45 @@ impl EntryPoint {
 #[derive(Debug)]
 pub(super) struct Rules {
     pub priority: i32,
-    entrypoints: Vec<String>,
-    host: Option<Regex>,
-    path: Option<Regex>,
-    methods: Vec<Method>,
-    headers: Vec<(HeaderName, String)>,
-    header_regex: Vec<(HeaderName, Regex)>,
-    query: Vec<(String, String)>,
+    method_mask: u16,
+    extra: Option<Box<Predicates>>,
+}
+
+/// Method-only routes don't need space for regexes or collections.
+#[derive(Debug)]
+struct Predicates {
+    entrypoints: Box<[String]>,
+    host: Option<Box<Regex>>,
+    path: Option<Box<Regex>>,
+    custom_methods: Box<[Method]>,
+    headers: Box<[(HeaderName, String)]>,
+    header_regex: Box<[(HeaderName, Regex)]>,
+    query: Box<[(String, String)]>,
+}
+
+#[inline]
+fn method_bit(method: &Method) -> u16 {
+    if method == Method::GET {
+        1 << 0
+    } else if method == Method::POST {
+        1 << 1
+    } else if method == Method::PUT {
+        1 << 2
+    } else if method == Method::DELETE {
+        1 << 3
+    } else if method == Method::PATCH {
+        1 << 4
+    } else if method == Method::HEAD {
+        1 << 5
+    } else if method == Method::OPTIONS {
+        1 << 6
+    } else if method == Method::CONNECT {
+        1 << 7
+    } else if method == Method::TRACE {
+        1 << 8
+    } else {
+        0
+    }
 }
 
 impl Rules {
@@ -48,43 +80,69 @@ impl Rules {
                 )));
             }
         }
-        let methods = spec
-            .methods
-            .iter()
-            .map(|value| {
-                value
-                    .parse()
-                    .map_err(|_| RouteError::InvalidRule(format!("invalid method {value:?}")))
-            })
-            .collect::<Result<_, _>>()?;
+        let mut method_mask = 0u16;
+        let mut custom_methods = Vec::new();
+        for value in &spec.methods {
+            let method: Method = value
+                .parse()
+                .map_err(|_| RouteError::InvalidRule(format!("invalid method {value:?}")))?;
+            let bit = method_bit(&method);
+            if bit == 0 {
+                custom_methods.push(method);
+            } else {
+                method_mask |= bit;
+            }
+        }
+        let mut rules = Self {
+            priority: spec.priority,
+            method_mask,
+            extra: None,
+        };
+        if custom_methods.is_empty()
+            && spec.entrypoints.is_empty()
+            && spec.host_regex.is_none()
+            && spec.path_regex.is_none()
+            && spec.headers.is_empty()
+            && spec.header_regex.is_empty()
+            && spec.query.is_empty()
+        {
+            return Ok(rules);
+        }
         let headers = spec
             .headers
             .iter()
             .map(|(name, value)| Ok((header_name(name)?, value.clone())))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, RouteError>>()?
+            .into_boxed_slice();
         let header_regex = spec
             .header_regex
             .iter()
             .map(|(name, pattern)| Ok((header_name(name)?, regex(pattern)?)))
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            priority: spec.priority,
-            entrypoints: spec.entrypoints.clone(),
+            .collect::<Result<Vec<_>, RouteError>>()?
+            .into_boxed_slice();
+        rules.extra = Some(Box::new(Predicates {
+            entrypoints: spec.entrypoints.clone().into_boxed_slice(),
             host: spec
                 .host_regex
                 .as_deref()
-                .map(|pattern| regex(&format!("(?i:{pattern})")))
+                .map(|pattern| regex(&format!("(?i:{pattern})")).map(Box::new))
                 .transpose()?,
-            path: spec.path_regex.as_deref().map(regex).transpose()?,
-            methods,
+            path: spec
+                .path_regex
+                .as_deref()
+                .map(|pattern| regex(pattern).map(Box::new))
+                .transpose()?,
+            custom_methods: custom_methods.into_boxed_slice(),
             headers,
             header_regex,
             query: spec
                 .query
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        })
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        }));
+        Ok(rules)
     }
 
     pub fn matches(
@@ -96,33 +154,38 @@ impl Rules {
         entrypoint: EntryPoint,
         name: Option<&str>,
     ) -> bool {
-        (self.entrypoints.is_empty()
-            || self
-                .entrypoints
-                .iter()
-                .any(|entry| entry == entrypoint.as_str() || Some(entry.as_str()) == name))
-            && (self.methods.is_empty() || self.methods.contains(method))
-            && self
+        let Some(extra) = &self.extra else {
+            return self.method_mask == 0 || self.method_mask & method_bit(method) != 0;
+        };
+        ((self.method_mask == 0 && extra.custom_methods.is_empty())
+            || self.method_mask & method_bit(method) != 0
+            || extra.custom_methods.contains(method))
+            && (extra.entrypoints.is_empty()
+                || extra
+                    .entrypoints
+                    .iter()
+                    .any(|entry| entry == entrypoint.as_str() || Some(entry.as_str()) == name))
+            && extra
                 .host
                 .as_ref()
                 .is_none_or(|pattern| host.is_some_and(|host| pattern.is_match(host)))
-            && self
+            && extra
                 .path
                 .as_ref()
                 .is_none_or(|pattern| pattern.is_match(uri.path()))
-            && self.headers.iter().all(|(name, expected)| {
+            && extra.headers.iter().all(|(name, expected)| {
                 headers
                     .get_all(name)
                     .iter()
                     .any(|value| value.as_bytes() == expected.as_bytes())
             })
-            && self.header_regex.iter().all(|(name, pattern)| {
+            && extra.header_regex.iter().all(|(name, pattern)| {
                 headers
                     .get_all(name)
                     .iter()
                     .any(|value| value.to_str().is_ok_and(|value| pattern.is_match(value)))
             })
-            && self.query.iter().all(|(name, value)| {
+            && extra.query.iter().all(|(name, value)| {
                 uri.query().is_some_and(|query| {
                     query
                         .split('&')

@@ -30,6 +30,12 @@ struct Args {
     /// Connect to this address instead of resolving the URL host.
     #[arg(long)]
     connect: Option<String>,
+    /// Count a successful status with a different body length as an error.
+    #[arg(long)]
+    expect_bytes: Option<usize>,
+    /// Record successful request latencies, including body reads (8 bytes/sample).
+    #[arg(long)]
+    latency: bool,
 }
 
 #[derive(Debug)]
@@ -83,6 +89,10 @@ impl ServerCertVerifier for SkipVerify {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    anyhow::ensure!(
+        args.concurrency > 0 && args.requests > 0,
+        "requests and concurrency must be positive"
+    );
     let uri: http::Uri = args.url.parse().context("url")?;
     let host = uri.host().context("url host")?.to_string();
     let port = uri.port_u16().unwrap_or(443);
@@ -90,7 +100,6 @@ async fn main() -> anyhow::Result<()> {
         Some(addr) => addr.parse().context("connect addr")?,
         None => format!("{host}:{port}").parse().context("resolve addr")?,
     };
-    let request_url = args.url.clone();
 
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
@@ -133,23 +142,24 @@ async fn main() -> anyhow::Result<()> {
 
     let per_worker = args.requests / args.concurrency as u64;
     let remainder = args.requests % args.concurrency as u64;
-    let warmup = 0;
     let started = Instant::now();
     let mut tasks = Vec::with_capacity(args.concurrency);
     for worker in 0..args.concurrency {
         let mut sender = senders[worker % connections].clone();
-        let url = request_url.clone();
+        let url = uri.clone();
         let count = per_worker + u64::from((worker as u64) < remainder);
         tasks.push(tokio::spawn(async move {
-            worker_loop(&mut sender, &url, count, warmup).await
+            worker_loop(&mut sender, &url, count, args.expect_bytes, args.latency).await
         }));
     }
     let mut ok = 0u64;
     let mut errors = 0u64;
+    let mut samples = Vec::new();
     for task in tasks {
-        let (good, bad) = task.await.context("worker join")?;
+        let (good, bad, timings) = task.await.context("worker join")?;
         ok += good;
         errors += bad;
+        samples.push(timings);
     }
     let elapsed = started.elapsed();
     let total = ok + errors;
@@ -165,27 +175,47 @@ async fn main() -> anyhow::Result<()> {
         connections
     );
     drop(senders);
+    if args.latency && ok > 0 {
+        let mut timings: Vec<_> = samples.into_iter().flatten().collect();
+        timings.sort_unstable();
+        println!(
+            "latency: p50={} us, p95={} us, p99={} us",
+            percentile(&timings, 50),
+            percentile(&timings, 95),
+            percentile(&timings, 99)
+        );
+    }
     for driver in drivers {
         let _ = tokio::time::timeout(Duration::from_secs(2), driver).await;
     }
     for endpoint in endpoints {
         endpoint.close(0u32.into(), b"done");
     }
+    if args.expect_bytes.is_some() {
+        anyhow::ensure!(errors == 0, "{errors} failed or wrong-sized responses");
+    }
     Ok(())
+}
+
+fn percentile(sorted: &[u64], percent: usize) -> u64 {
+    sorted[(sorted.len() * percent).div_ceil(100) - 1]
 }
 
 async fn worker_loop(
     sender: &mut SendRequest<h3_quinn::OpenStreams, Bytes>,
-    url: &str,
+    url: &http::Uri,
     count: u64,
-    warmup: u64,
-) -> (u64, u64) {
+    expect_bytes: Option<usize>,
+    latency: bool,
+) -> (u64, u64, Vec<u64>) {
     let mut ok = 0;
     let mut errors = 0;
-    for index in 0..count {
+    let mut timings = Vec::new();
+    for _ in 0..count {
+        let start = latency.then(Instant::now);
         let request = Request::builder()
             .method(http::Method::GET)
-            .uri(url)
+            .uri(url.clone())
             .header("user-agent", "h3load")
             .body(())
             .expect("request");
@@ -201,24 +231,35 @@ async fn worker_loop(
                 .map_err(|err| err.to_string())?;
             let status = response.status();
             let mut size = 0usize;
-            while let Some(mut data) = stream.recv_data().await.map_err(|err| err.to_string())? {
+            while let Some(data) = stream.recv_data().await.map_err(|err| err.to_string())? {
                 use bytes::Buf;
                 size += data.remaining();
-                let _ = data.copy_to_bytes(data.remaining());
             }
             if !status.is_success() {
                 return Err(format!("status {status}"));
             }
-            let _ = size;
+            if expect_bytes.is_some_and(|expected| size != expected) {
+                return Err(format!("unexpected body length {size}"));
+            }
             Ok::<(), String>(())
         }
         .await;
-        if index >= warmup || warmup == 0 {
-            match result {
-                Ok(()) => ok += 1,
-                Err(_) => errors += 1,
+        match result {
+            Ok(()) => {
+                ok += 1;
+                if let Some(start) = start {
+                    timings.push(start.elapsed().as_micros() as u64);
+                }
             }
+            Err(_) => errors += 1,
         }
     }
-    (ok, errors)
+    (ok, errors, timings)
+}
+
+#[test]
+fn nearest_rank_percentiles() {
+    assert_eq!(percentile(&[123], 99), 123);
+    assert_eq!(percentile(&[1, 2, 3, 4], 50), 2);
+    assert_eq!(percentile(&(1..=100).collect::<Vec<_>>(), 99), 99);
 }

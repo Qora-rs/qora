@@ -45,6 +45,10 @@ pub struct RateLimit {
 }
 
 impl Middleware for RateLimit {
+    fn contract(&self, request: bool) -> Option<crate::middleware::v1::Contract> {
+        use crate::middleware::v1::{Contract, Read, Write};
+        request.then(|| Contract::new(&[Read::Ip], &[Write::Respond]))
+    }
     #[inline]
     fn name(&self) -> &'static str {
         "rate_limit"

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use http::{header, HeaderValue};
+use http::{header, HeaderName, HeaderValue};
 use log::{debug, info};
 use pingora::http::ResponseHeader;
 use pingora::proxy::{ProxyHttp, Session};
@@ -22,8 +22,12 @@ use qora_core::route::EntryPoint;
 use crate::app::shared::SharedState;
 use crate::pingora_frontend::respond;
 
+const ALT_SVC: HeaderName = HeaderName::from_static("alt-svc");
+
 pub struct QoraProxy {
+    body_clients: std::sync::OnceLock<Arc<crate::h3_proxy::H3Shared>>,
     state: Arc<SharedState>,
+    redirect_port: Option<u16>,
     /// Parsed upstream client certificates, keyed by route id. Only routes with
     /// mutual TLS populate this cache.
     upstream_certs: Mutex<HashMap<Arc<str>, CachedClientCert>>,
@@ -32,30 +36,9 @@ pub struct QoraProxy {
 
 impl QoraProxy {
     pub fn new(state: Arc<SharedState>) -> Self {
-        Self {
-            state,
-            upstream_certs: Mutex::default(),
-            resolver: Default::default(),
-        }
-    }
-
-    /// Redirect for a plain-HTTP request when an HTTPS listener exists and the host has a CA-issued
-    /// certificate (ACME/provided, not self-signed); `None` — serve as is.
-    fn https_redirect(&self, session: &Session) -> Option<qora_core::ImmediateResponse> {
-        use qora_core::config::HttpRedirect;
-        let config = &self.state.config;
-        let policy = config.runtime.http_redirect;
-        if policy == HttpRedirect::Off {
-            return None;
-        }
-        if session
-            .digest()
-            .is_some_and(|digest| digest.ssl_digest.is_some())
-        {
-            return None;
-        }
-        let port = config.runtime.https_redirect_port.or_else(|| {
-            config
+        let redirect_port = state.config.runtime.https_redirect_port.or_else(|| {
+            state
+                .config
                 .listeners
                 .https
                 .first()?
@@ -63,7 +46,34 @@ impl QoraProxy {
                 .next()?
                 .parse()
                 .ok()
-        })?;
+        });
+        Self {
+            body_clients: Default::default(),
+            state,
+            redirect_port,
+            upstream_certs: Mutex::default(),
+            resolver: Default::default(),
+        }
+    }
+
+    /// Redirect for a plain-HTTP request when an HTTPS listener exists and the host has a CA-issued
+    /// certificate (ACME/provided, not self-signed); `None` — serve as is.
+    fn https_redirect(
+        &self,
+        session: &Session,
+        is_tls: bool,
+    ) -> Option<qora_core::ImmediateResponse> {
+        use qora_core::config::HttpRedirect;
+        let config = &self.state.config;
+        let policy = config.runtime.http_redirect;
+        if policy == HttpRedirect::Off || is_tls {
+            return None;
+        }
+        let port = self.redirect_port?;
+        let certs = (policy == HttpRedirect::Issued).then(|| self.state.certs.snapshot());
+        if certs.as_ref().is_some_and(|map| map.is_empty()) {
+            return None;
+        }
         let req = session.req_header();
         let host = req
             .headers
@@ -83,12 +93,8 @@ impl QoraProxy {
                 return None;
             }
         }
-        if policy == HttpRedirect::Issued
-            && !self
-                .state
-                .certs
-                .snapshot()
-                .has_issued(name.trim_start_matches('[').trim_end_matches(']'))
+        if certs
+            .is_some_and(|map| !map.has_issued(name.trim_start_matches('[').trim_end_matches(']')))
         {
             return None;
         }
@@ -120,20 +126,30 @@ impl ProxyHttp for QoraProxy {
         } else {
             Protocol::Http1
         };
+        ctx.is_tls = session
+            .digest()
+            .is_some_and(|digest| digest.ssl_digest.is_some());
         let transport_peer = session
             .client_addr()
             .and_then(|addr| addr.as_inet())
             .copied()
             .unwrap_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)));
-        let proxy_peer = crate::pingora_frontend::proxy_protocol::client_address(session);
+        let proxy_peer = if self.state.config.listeners.proxy_protocol.is_empty()
+            && !self.state.config.listeners.tls_passthrough.enabled
+        {
+            None
+        } else {
+            crate::pingora_frontend::proxy_protocol::client_address(session)
+        };
         ctx.peer = proxy_peer.unwrap_or(transport_peer);
         // Internal SNI passthrough connections carry the real client address in
         // a loopback PROXY header; evaluate incoming forwarding chains against
         // that address rather than the loopback transport peer.
-        let internal_https = session
-            .server_addr()
-            .and_then(|addr| addr.as_inet())
-            .is_some_and(|addr| self.state.https_listener_aliases.contains_key(addr));
+        let internal_https = !self.state.https_listener_aliases.is_empty()
+            && session
+                .server_addr()
+                .and_then(|addr| addr.as_inet())
+                .is_some_and(|addr| self.state.https_listener_aliases.contains_key(addr));
         let transport_peer = if internal_https {
             ctx.peer
         } else {
@@ -143,9 +159,7 @@ impl ProxyHttp for QoraProxy {
         // listener (the CA always uses plain HTTP on port 80).
         let http_challenge = self.state.config.tls.acme.enabled
             && self.state.config.tls.acme.challenge == qora_core::config::AcmeChallenge::Http01
-            && session
-                .digest()
-                .is_none_or(|digest| digest.ssl_digest.is_none());
+            && !ctx.is_tls;
         if let Some(token) = session
             .req_header()
             .uri
@@ -197,134 +211,170 @@ impl ProxyHttp for QoraProxy {
         }
 
         // Plain HTTP for a host with a CA-issued certificate → HTTPS (ACME above stays on HTTP).
-        if let Some(response) = self.https_redirect(session) {
+        if let Some(response) = self.https_redirect(session, ctx.is_tls) {
             respond::send(&mut *session, response).await?;
             return Ok(true);
         }
 
-        ctx.origin = session.req_header().headers.get(header::ORIGIN).cloned();
-
-        let route = {
-            let req = session.req_header();
-            let host = req
-                .headers
-                .get(header::HOST)
-                .and_then(|value| value.to_str().ok())
-                .or_else(|| req.uri.authority().map(|authority| authority.host()));
-            let entry = if session
-                .digest()
-                .is_some_and(|digest| digest.ssl_digest.is_some())
-            {
-                EntryPoint::Https
-            } else {
-                EntryPoint::Http
-            };
-            let name = if self.state.config.listeners.named.is_empty() {
-                None
-            } else {
-                session
-                    .as_ref()
-                    .server_addr()
-                    .and_then(|address| address.as_inet())
-                    .and_then(|address| self.state.listener_name(entry, *address))
-            };
-            self.state.router().resolve_request(
-                host,
-                &req.uri,
-                &req.method,
-                &req.headers,
-                entry,
-                name,
-            )
-        };
-        let Some(route) = route else {
-            self.state
-                .metrics
-                .no_route
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            respond::send(
-                &mut *session,
-                respond::plain(http::StatusCode::NOT_FOUND, "no route\n"),
-            )
-            .await?;
-            return Ok(true);
-        };
-
-        if let Some(policy) = &route.access {
-            let https = session
-                .digest()
-                .is_some_and(|digest| digest.ssl_digest.is_some());
-            let req = session.req_header();
-            let auth = match crate::policy::access::authorize(
-                policy,
-                ctx.peer.ip(),
-                &req.method,
-                &req.uri,
-                &req.headers,
-                https,
-            )
-            .await
-            {
-                Ok(auth) => auth,
-                Err(response) => {
-                    respond::send(session, *response).await?;
-                    return Ok(true);
-                }
-            };
-            let mut headers =
-                crate::pingora_frontend::headers::PingoraRequestHeaders(session.req_header_mut());
-            if auth.remove_credentials {
-                headers.remove_header("authorization");
-            }
-            for (name, value) in auth.replacements {
-                headers.remove_header(name.as_str());
-                if let Some(value) = value {
-                    headers.set_header(name, value);
-                }
-            }
-        }
-
-        // Ensure Host is present for HTTP/2 requests where only :authority was sent.
-        {
-            let req = session.req_header_mut();
-            if !req.headers.contains_key(header::HOST) {
-                let authority = req.uri.authority().map(|value| value.as_str().to_string());
-                if let Some(authority) = authority {
-                    let _ = req.insert_header(header::HOST, authority);
-                }
-            }
-        }
-
-        if !route.middlewares.is_empty() {
-            let decision = {
-                let req = session.req_header_mut();
-                let method = req.method.clone();
-                let path = req.uri.path().to_string();
-                let mut headers = crate::pingora_frontend::headers::PingoraRequestHeaders(req);
-                let mut view = RequestView {
-                    method: &method,
-                    path: &path,
-                    headers: &mut headers,
-                    peer: ctx.peer,
-                    protocol: ctx.protocol,
+        let mut hops = 0;
+        let route = loop {
+            let route = {
+                let req = session.req_header();
+                let host = req
+                    .headers
+                    .get(header::HOST)
+                    .and_then(|value| value.to_str().ok())
+                    .or_else(|| req.uri.authority().map(|authority| authority.host()));
+                let entry = if ctx.is_tls {
+                    EntryPoint::Https
+                } else {
+                    EntryPoint::Http
                 };
-                let mut decision = Decision::Continue;
-                for middleware in route.middlewares.iter() {
-                    match middleware.on_request(&mut view) {
-                        Decision::Continue => {}
-                        other => {
-                            decision = other;
-                            break;
-                        }
+                let name = if self.state.config.listeners.named.is_empty() {
+                    None
+                } else {
+                    session
+                        .as_ref()
+                        .server_addr()
+                        .and_then(|address| address.as_inet())
+                        .and_then(|address| self.state.listener_name(entry, *address))
+                };
+                self.state.router().resolve_request(
+                    host,
+                    &req.uri,
+                    &req.method,
+                    &req.headers,
+                    entry,
+                    name,
+                )
+            };
+            let Some(route) = route else {
+                self.state
+                    .metrics
+                    .no_route
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                respond::send(
+                    &mut *session,
+                    respond::plain(http::StatusCode::NOT_FOUND, "no route\n"),
+                )
+                .await?;
+                return Ok(true);
+            };
+
+            if let Some(policy) = &route.access {
+                let req = session.req_header();
+                let auth = match crate::policy::access::authorize(
+                    policy,
+                    ctx.peer.ip(),
+                    &req.method,
+                    &req.uri,
+                    &req.headers,
+                    ctx.is_tls,
+                )
+                .await
+                {
+                    Ok(auth) => auth,
+                    Err(response) => {
+                        respond::send(session, *response).await?;
+                        return Ok(true);
+                    }
+                };
+                let mut headers = crate::pingora_frontend::headers::PingoraRequestHeaders(
+                    session.req_header_mut(),
+                );
+                if auth.remove_credentials {
+                    headers.remove_header("authorization");
+                }
+                for (name, value) in auth.replacements {
+                    headers.remove_header(name.as_str());
+                    if let Some(value) = value {
+                        headers.set_header(name, value);
                     }
                 }
-                decision
-            };
-            if let Decision::Respond(response) = decision {
-                respond::send(&mut *session, response).await?;
-                return Ok(true);
             }
-        }
+
+            // Ensure Host is present for HTTP/2 requests where only :authority was sent.
+            {
+                let req = session.req_header_mut();
+                if !req.headers.contains_key(header::HOST) {
+                    let authority = req
+                        .uri
+                        .authority()
+                        .and_then(|value| HeaderValue::from_str(value.as_str()).ok());
+                    if let Some(authority) = authority {
+                        let _ = req.insert_header(header::HOST, authority);
+                    }
+                }
+            }
+
+            if route.plan.origin {
+                ctx.origin = session.req_header().headers.get(header::ORIGIN).cloned();
+            }
+            if !route.middlewares.is_empty() {
+                ctx.middleware = Some(Box::default());
+            }
+            if !route.plan.request.hooks.is_empty() || route.plan.route {
+                let middleware = ctx.middleware.as_deref_mut().expect("request plan");
+                let host = route
+                    .plan
+                    .reroute
+                    .then(|| session.req_header().headers.get(header::HOST).cloned());
+                let decision = {
+                    let req = session.req_header_mut();
+                    let method = route.plan.method.then(|| req.method.clone());
+                    // Uri shares its path bytes; the adapter needs an exclusive
+                    // borrow of the whole Pingora request during middleware calls.
+                    let uri = route.plan.path.then(|| req.uri.clone());
+                    let mut headers = crate::pingora_frontend::headers::PingoraRequestHeaders(req);
+                    let mut view = RequestView {
+                        method: method.as_ref().unwrap_or(&http::Method::GET),
+                        path: uri.as_ref().map_or("", http::Uri::path),
+                        headers: &mut headers,
+                        peer: ctx.peer,
+                        protocol: ctx.protocol,
+                    };
+                    middleware.dispatch_request(&route, &mut view).await
+                };
+                match decision {
+                    Decision::Continue => (),
+                    Decision::Respond(response) => {
+                        respond::send(&mut *session, response).await?;
+                        return Ok(true);
+                    }
+                    Decision::Rewrite(path) => session
+                        .req_header_mut()
+                        .set_raw_path(path.as_str().as_bytes())?,
+                    Decision::Reroute(path) => {
+                        if host.as_ref().and_then(Option::as_ref)
+                            != session.req_header().headers.get(header::HOST)
+                        {
+                            respond::send(
+                                session,
+                                respond::plain(http::StatusCode::BAD_GATEWAY, "host changed\n"),
+                            )
+                            .await?;
+                            return Ok(true);
+                        }
+                        if hops == 4 {
+                            respond::send(
+                                session,
+                                respond::plain(http::StatusCode::LOOP_DETECTED, "reroute loop\n"),
+                            )
+                            .await?;
+                            return Ok(true);
+                        }
+                        hops += 1;
+                        session
+                            .req_header_mut()
+                            .set_raw_path(path.as_str().as_bytes())?;
+                        ctx.origin = None;
+                        ctx.middleware = None;
+                        continue;
+                    }
+                }
+            }
+            break route;
+        };
 
         if self.state.config.runtime.forwarded {
             let trusted = self
@@ -334,18 +384,20 @@ impl ProxyHttp for QoraProxy {
                 .trusted_proxies
                 .iter()
                 .any(|net| net.contains(&transport_peer.ip().to_canonical()));
-            add_forwarded_headers(session, ctx, trusted);
+            add_forwarded_headers(session.req_header_mut(), ctx, trusted)?;
         }
-        if let Some((target, prefix, replaced)) =
-            crate::policy::request_policy::rewritten_target(&route, &session.req_header().uri)
-        {
-            let req = session.req_header_mut();
-            req.set_raw_path(target.as_bytes())?;
-            if let Some(prefix) = prefix {
-                req.insert_header("x-forwarded-prefix", prefix)?;
-            }
-            if let Some(replaced) = replaced {
-                req.insert_header("x-replaced-path", replaced)?;
+        if route.strip_prefix.is_some() || route.rewrite.is_some() {
+            if let Some((target, prefix, replaced)) =
+                crate::policy::request_policy::rewritten_target(&route, &session.req_header().uri)
+            {
+                let req = session.req_header_mut();
+                req.set_raw_path(target.as_bytes())?;
+                if let Some(prefix) = prefix {
+                    req.insert_header("x-forwarded-prefix", prefix)?;
+                }
+                if let Some(replaced) = replaced {
+                    req.insert_header("x-replaced-path", replaced)?;
+                }
             }
         }
 
@@ -406,6 +458,31 @@ impl ProxyHttp for QoraProxy {
             .await?;
             return Ok(true);
         }
+        if let Some(route) = ctx.route.as_ref().filter(|r| r.plan.has_body()) {
+            let clients = self
+                .body_clients
+                .get_or_init(|| crate::h3_proxy::H3Shared::new(self.state.clone()));
+            let req = session.req_header();
+            let mut request = http::Request::new(());
+            *request.method_mut() = req.method.clone();
+            *request.uri_mut() = req.uri.clone();
+            *request.headers_mut() = req.headers.clone();
+            let mut io = crate::plugins::body::Io::Tcp(session);
+            Box::pin(crate::plugins::body::forward(
+                &mut io,
+                clients,
+                route,
+                request,
+                ctx.middleware.as_deref_mut().expect("body plan"),
+                ctx.origin.as_ref(),
+                ctx.protocol,
+            ))
+            .await
+            .map_err(|e| {
+                pingora::Error::explain(pingora::ErrorType::HTTPStatus(502), e.to_string())
+            })?;
+            return Ok(true);
+        }
         Ok(false)
     }
 
@@ -460,7 +537,7 @@ impl ProxyHttp for QoraProxy {
         ctx: &mut Self::CTX,
     ) -> Result<()> {
         if let Some(route) = &ctx.route {
-            if !route.middlewares.is_empty() {
+            if !route.plan.response.hooks.is_empty() {
                 let mut status = upstream_response.status;
                 {
                     let mut headers =
@@ -471,9 +548,12 @@ impl ProxyHttp for QoraProxy {
                         protocol: ctx.protocol,
                         origin: ctx.origin.as_ref(),
                     };
-                    for middleware in route.middlewares.iter() {
-                        middleware.on_response(&mut view);
-                    }
+                    ctx.middleware
+                        .as_deref_mut()
+                        .expect("response plan")
+                        .dispatch_response(route, &mut view)
+                        .await
+                        .map_err(|_| pingora::Error::new(pingora::ErrorType::HTTPStatus(502)))?;
                 }
                 if status != upstream_response.status {
                     upstream_response.set_status(status)?;
@@ -505,7 +585,7 @@ impl ProxyHttp for QoraProxy {
             {
                 upstream_response.insert_header(header::CACHE_CONTROL, cache_control.clone())?;
                 upstream_response
-                    .append_header(header::VARY, crate::policy::browser_cache::VARY)?;
+                    .append_header("vary", crate::policy::browser_cache::VARY_VALUE.clone())?;
             }
         }
 
@@ -528,9 +608,10 @@ impl ProxyHttp for QoraProxy {
         }
 
         // Never advertise an upstream's h3 endpoint; advertise ours.
-        upstream_response.remove_header("alt-svc");
         if let Some(alt_svc) = &self.state.alt_svc {
-            let _ = upstream_response.insert_header("alt-svc", alt_svc.clone());
+            upstream_response.insert_header("alt-svc", alt_svc.clone())?;
+        } else {
+            upstream_response.remove_header(&ALT_SVC);
         }
         Ok(())
     }
@@ -603,11 +684,11 @@ impl ProxyHttp for QoraProxy {
     }
 }
 
-fn add_forwarded_headers(session: &mut Session, ctx: &ProxyCtx, trusted: bool) {
-    let tls = session
-        .digest()
-        .is_some_and(|digest| digest.ssl_digest.is_some());
-    let req = session.req_header_mut();
+fn add_forwarded_headers(
+    req: &mut pingora::http::RequestHeader,
+    ctx: &ProxyCtx,
+    trusted: bool,
+) -> Result<()> {
     let ip = ctx.peer.ip();
     if !trusted && crate::policy::request_policy::has_incoming_forwarding(&req.headers) {
         for name in crate::policy::request_policy::INCOMING_FORWARDING {
@@ -615,9 +696,41 @@ fn add_forwarded_headers(session: &mut Session, ctx: &ProxyCtx, trusted: bool) {
         }
     }
     let value = crate::policy::request_policy::forwarded_for(&req.headers, ip);
-    let _ = req.insert_header("x-forwarded-for", value);
-    let _ = req.insert_header("x-forwarded-proto", if tls { "https" } else { "http" });
+    // Pingora copies custom HeaderName bytes for its case map. Static strings
+    // already provide the wire spelling and can be borrowed.
+    req.insert_header("x-forwarded-for", value)?;
+    req.insert_header(
+        "x-forwarded-proto",
+        HeaderValue::from_static(if ctx.is_tls { "https" } else { "http" }),
+    )?;
     if let Some(host) = req.headers.get(header::HOST).cloned() {
-        let _ = req.insert_header("x-forwarded-host", host);
+        req.insert_header("x-forwarded-host", host)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tcp_forwarding_replaces_spoofed_headers_on_the_wire() {
+        let mut req = pingora::http::RequestHeader::build("GET", b"/", None).unwrap();
+        req.insert_header(header::HOST, "example.org").unwrap();
+        req.append_header("X-Forwarded-For", "192.0.2.1").unwrap();
+        req.append_header("X-Forwarded-For", "192.0.2.2").unwrap();
+        req.insert_header("X-Forwarded-Proto", "http").unwrap();
+        let mut ctx = ProxyCtx::new();
+        ctx.peer = "127.0.0.1:1234".parse().unwrap();
+        ctx.is_tls = true;
+        add_forwarded_headers(&mut req, &ctx, false).unwrap();
+        let mut wire = Vec::new();
+        req.header_to_h1_wire(&mut wire);
+        let wire = String::from_utf8(wire).unwrap().to_ascii_lowercase();
+        assert_eq!(wire.matches("x-forwarded-for:").count(), 1);
+        assert!(wire.contains("x-forwarded-for: 127.0.0.1\r\n"));
+        assert!(wire.contains("x-forwarded-host: example.org\r\n"));
+        assert!(wire.contains("x-forwarded-proto: https\r\n"));
+        assert!(!wire.contains("192.0.2."));
     }
 }
