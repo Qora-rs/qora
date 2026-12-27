@@ -18,6 +18,40 @@ impl DockerClient {
 
     /// List running containers and derive routes from labels.
     pub fn list_routes(&self, cfg: &DockerConfig) -> Result<DockerRoutes, DockerError> {
+        if !cfg.snapshots.is_empty() {
+            if cfg.swarm_mode {
+                return Err(DockerError::Snapshot(
+                    "swarm mode is incompatible with snapshots".into(),
+                ));
+            }
+            let mut containers = Vec::new();
+            for path in &cfg.snapshots {
+                let batch: Vec<Container> = serde_json::from_slice(&std::fs::read(path)?)?;
+                if batch.is_empty() {
+                    return Err(DockerError::Snapshot(format!(
+                        "{}: empty export",
+                        path.display()
+                    )));
+                }
+                for container in batch {
+                    let parsed = collect_routes(std::slice::from_ref(&container), cfg);
+                    if parsed.routes.is_empty() || !parsed.errors.is_empty() {
+                        return Err(DockerError::Snapshot(format!(
+                            "{}: no valid route set for {}: {}",
+                            path.display(),
+                            container.name(),
+                            parsed.errors.join("; ")
+                        )));
+                    }
+                    containers.push(container);
+                }
+            }
+            let result = collect_routes(&containers, cfg);
+            if !result.errors.is_empty() {
+                return Err(DockerError::Snapshot(result.errors.join("; ")));
+            }
+            return Ok(result);
+        }
         if cfg.swarm_mode {
             return self.list_swarm_routes(cfg);
         }
@@ -51,6 +85,24 @@ impl DockerClient {
         }
         Ok(body)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn snapshots_work_without_a_socket_and_reject_partial_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.json");
+    let cfg = DockerConfig {
+        socket: dir.path().join("absent.sock"),
+        snapshots: vec![path.clone()],
+        ..Default::default()
+    };
+    let client = DockerClient::new(&cfg);
+    assert!(client.list_routes(&cfg).is_err());
+    std::fs::write(&path, r#"[{"Names":["/web"],"Labels":{"qora.host":"a.test","qora.upstream":"http://127.0.0.1:8000"}}]"#).unwrap();
+    assert_eq!(client.list_routes(&cfg).unwrap().routes.len(), 1);
+    std::fs::write(&path, r#"[{"Labels":{"qora.host":"a.test","qora.upstream":"http://127.0.0.1:8000"}},{"Labels":{"qora.host":"broken.test"}}]"#).unwrap();
+    assert!(client.list_routes(&cfg).is_err());
 }
 
 fn parse_http_response(response: &[u8]) -> Result<(u16, Vec<u8>), DockerError> {

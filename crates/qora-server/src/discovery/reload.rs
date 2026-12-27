@@ -32,6 +32,7 @@ pub struct Reloader {
     default_timeout: Duration,
     last_docker_poll: Instant,
     last_docker_error: Option<Instant>,
+    snapshot_versions: Vec<(u64, SystemTime)>,
     last_hosts: Option<Vec<String>>,
     certs_dirty: bool,
     acme_tx: Option<mpsc::Sender<Vec<String>>>,
@@ -70,6 +71,7 @@ impl Reloader {
             default_timeout: init.default_timeout,
             last_docker_poll: Instant::now(),
             last_docker_error: None,
+            snapshot_versions: Vec::new(),
             last_hosts: Some(init.initial_hosts),
             certs_dirty: false,
             acme_tx: init.acme_tx,
@@ -213,6 +215,7 @@ impl Reloader {
                 // PEMs and self-signed settings can change without new hosts.
                 self.certs_dirty = true;
                 let new_docker = loaded.config.docker;
+                self.snapshot_versions.clear();
                 if new_docker.socket != self.docker_cfg.socket
                     || new_docker.api_version != self.docker_cfg.api_version
                     || new_docker.label_prefix != self.docker_cfg.label_prefix
@@ -252,12 +255,33 @@ impl Reloader {
     async fn poll_docker(&mut self) -> bool {
         let client = self.docker_client.clone();
         let cfg = self.docker_cfg.clone();
-        match tokio::task::spawn_blocking(move || client.list_routes(&cfg)).await {
-            Ok(Ok(DockerRoutes {
-                routes,
-                errors,
-                containers,
-            })) => {
+        let previous = self.snapshot_versions.clone();
+        match tokio::task::spawn_blocking(move || {
+            use std::os::unix::fs::MetadataExt;
+            let mut versions = Vec::new();
+            for path in &cfg.snapshots {
+                let meta = std::fs::metadata(path)?;
+                versions.push((meta.ino(), meta.modified()?));
+            }
+            if !versions.is_empty() && versions == previous {
+                return Ok(None);
+            }
+            client
+                .list_routes(&cfg)
+                .map(|result| Some((versions, result)))
+        })
+        .await
+        {
+            Ok(Ok(None)) => false,
+            Ok(Ok(Some((
+                versions,
+                DockerRoutes {
+                    routes,
+                    errors,
+                    containers,
+                },
+            )))) => {
+                self.snapshot_versions = versions;
                 self.last_docker_error = None;
                 for error in &errors {
                     warn!("docker route skipped: {error}");
@@ -321,8 +345,10 @@ impl Reloader {
         let errors = result.errors.len();
         let route_count = result.route_count;
         for error in &result.errors {
-            if matches!(error.kind, qora_core::RouteError::Middleware(_)) {
-                warn!("middleware activation failed; retaining previous router: {error}");
+            if !self.docker_cfg.snapshots.is_empty()
+                || matches!(error.kind, qora_core::RouteError::Middleware(_))
+            {
+                warn!("route activation failed; retaining previous router: {error}");
                 self.state
                     .metrics
                     .reload_errors

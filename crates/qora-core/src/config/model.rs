@@ -244,6 +244,8 @@ pub enum AcmeChallenge {
 pub struct DockerConfig {
     pub enabled: bool,
     pub socket: PathBuf,
+    /// Atomic exports of container-list entries instead of access to the engine socket.
+    pub snapshots: Vec<PathBuf>,
     /// Only inspect this Docker network (default: the first network with an IP).
     pub network: Option<String>,
     /// Label namespace.
@@ -259,6 +261,7 @@ impl Default for DockerConfig {
         Self {
             enabled: true,
             socket: PathBuf::from("/var/run/docker.sock"),
+            snapshots: Vec::new(),
             network: None,
             label_prefix: "qora".to_string(),
             poll_interval_ms: default_poll_ms(),

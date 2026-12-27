@@ -16,6 +16,8 @@ use qora_core::config::RouteSpec;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DockerError {
+    #[error("invalid label snapshot: {0}")]
+    Snapshot(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid http response from docker: {0}")]

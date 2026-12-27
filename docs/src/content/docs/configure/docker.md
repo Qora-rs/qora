@@ -22,6 +22,39 @@ dots (`qora.rules.headers.X-Env`). JSON values are not supported.
 
 For copyable configurations, see [the label cookbook](../label-recipes/).
 
+## Atomic label snapshots
+
+If the gateway should not have access to the engine socket, set
+`docker.snapshots` to a list of read-only JSON exports instead. For example:
+
+```yaml
+docker:
+  enabled: true
+  snapshots: [/run/labels/sites.json, /run/labels/services.json]
+  poll_interval_ms: 500
+```
+
+Each export is a nonempty array of Docker container-list entries. Include
+`Names` and `Labels`; include `NetworkSettings` and `Ports` when relying on
+container address discovery instead of explicit upstreams. Export only
+running, labeled workloads. Do not copy the full inspect document or secrets.
+For example, after checking the new version's readiness:
+
+```sh
+set -e
+cd /run/labels
+podman inspect --format '[{"Names":[{{json .Name}}],"Labels":{{json .Config.Labels}}}]' web > sites.tmp
+mv sites.tmp sites.json
+```
+
+Mount the directory, not individual files. Qora polls inode and modification
+time, parses changed snapshots using the same label parser as socket discovery,
+and keeps the previous router on errors. Missing or invalid exports at startup
+are fatal. Swarm mode and snapshots are mutually exclusive. Each file is an
+independent publication unit; export related changes together. The publisher
+must track workload lifecycle, confirm the new addresses via `/api/routes`,
+and drain the previous containers before stopping them.
+
 ```yaml
 docker:
   enabled: true

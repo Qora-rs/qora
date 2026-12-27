@@ -101,6 +101,7 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
                 }
                 docker_routes = result.routes;
             }
+            Err(err) if !config.docker.snapshots.is_empty() => bail!("label discovery: {err}"),
             Err(err) => warn!("docker discovery unavailable at startup: {err}"),
         }
     }
@@ -122,6 +123,9 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
         )
     };
     for error in &initial.errors {
+        if !config.docker.snapshots.is_empty() {
+            bail!("invalid label routing table: {error}");
+        }
         if matches!(error.kind, qora_core::RouteError::Middleware(_)) {
             bail!("middleware activation failed: {error}");
         }
