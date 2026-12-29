@@ -24,7 +24,7 @@ pub struct Reloader {
     config_path: PathBuf,
     file_routes: Vec<RouteSpec>,
     docker_routes: Vec<RouteSpec>,
-    last_config_mtime: Option<SystemTime>,
+    watch: config_loader::Watch,
     docker_cfg: DockerConfig,
     docker_client: DockerClient,
     tls: TlsConfig,
@@ -42,6 +42,7 @@ pub struct ReloaderInit {
     pub state: Arc<SharedState>,
     pub registry: Arc<MiddlewareRegistry>,
     pub config_path: PathBuf,
+    pub watch: config_loader::Watch,
     pub file_routes: Vec<RouteSpec>,
     pub docker_routes: Vec<RouteSpec>,
     pub tls: TlsConfig,
@@ -54,16 +55,13 @@ pub struct ReloaderInit {
 impl Reloader {
     pub fn new(init: ReloaderInit) -> Self {
         let docker_cfg = init.state.config.docker.clone();
-        let last_config_mtime = std::fs::metadata(&init.config_path)
-            .and_then(|meta| meta.modified())
-            .ok();
         Self {
             state: init.state,
             registry: init.registry,
             config_path: init.config_path,
             file_routes: init.file_routes,
             docker_routes: init.docker_routes,
-            last_config_mtime,
+            watch: init.watch,
             docker_client: DockerClient::new(&docker_cfg),
             docker_cfg,
             tls: init.tls,
@@ -83,11 +81,7 @@ impl Reloader {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            let mut changed = false;
-
-            if self.file_changed().await {
-                changed |= self.reload_file().await;
-            }
+            let mut changed = self.reload_file().await;
 
             if self.docker_cfg.enabled
                 && self.last_docker_poll.elapsed()
@@ -103,23 +97,19 @@ impl Reloader {
         }
     }
 
-    async fn file_changed(&self) -> bool {
-        let Ok(meta) = tokio::fs::metadata(&self.config_path).await else {
-            return false;
-        };
-        meta.modified().ok() != self.last_config_mtime
-    }
-
     async fn reload_file(&mut self) -> bool {
         let path = self.config_path.clone();
-        let before = tokio::fs::metadata(&path)
-            .await
-            .ok()
-            .and_then(|meta| meta.modified().ok());
+        let mut watch = std::mem::take(&mut self.watch);
         let registry = self.registry.clone();
         let default_timeout = self.default_timeout;
         let result = tokio::task::spawn_blocking(move || {
-            let mut loaded = config_loader::load_file(&path)?;
+            if !watch.changed(&path) {
+                return (watch, None);
+            }
+            let mut loaded = match config_loader::load_file(&path, &mut watch) {
+                Ok(loaded) => loaded,
+                Err(e) => return (watch, Some(Err(e))),
+            };
             let validation = compile(
                 &loaded.config.routes,
                 &registry,
@@ -134,12 +124,16 @@ impl Reloader {
             loaded
                 .route_errors
                 .extend(config_loader::validate_pem(&loaded.config));
-            Ok::<_, qora_core::ConfigError>(loaded)
+            (watch, Some(Ok(loaded)))
         })
         .await;
-        self.last_config_mtime = before;
+        let result = result.map(|(watch, loaded)| {
+            self.watch = watch;
+            loaded
+        });
         match result {
-            Ok(Ok(loaded)) => {
+            Ok(None) => false,
+            Ok(Some(Ok(loaded))) => {
                 if !loaded.route_errors.is_empty() {
                     for error in &loaded.route_errors {
                         warn!("configuration reload rejected, keeping previous settings: {error}");
@@ -180,8 +174,9 @@ impl Reloader {
                 {
                     warn!("listener changes require a restart; keeping current listeners");
                 }
-                if loaded.config.runtime.route_timeout_ms
-                    != self.state.config.runtime.route_timeout_ms
+                if loaded.config.runtime.basic_auth != self.state.config.runtime.basic_auth
+                    || loaded.config.runtime.route_timeout_ms
+                        != self.state.config.runtime.route_timeout_ms
                     || loaded.config.runtime.forwarded != self.state.config.runtime.forwarded
                     || loaded.config.runtime.trusted_proxies
                         != self.state.config.runtime.trusted_proxies
@@ -233,7 +228,7 @@ impl Reloader {
                 );
                 true
             }
-            Ok(Err(err)) => {
+            Ok(Some(Err(err))) => {
                 self.state
                     .metrics
                     .reload_errors

@@ -1,6 +1,7 @@
 use std::net::IpAddr;
 use std::sync::OnceLock;
 
+use super::basic_auth::BasicAuth;
 use base64::prelude::{Engine, BASE64_STANDARD};
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
@@ -10,11 +11,10 @@ use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::TokioExecutor;
 use qora_core::route::{Access, ForwardAuth};
 use qora_core::ImmediateResponse;
-use tokio::sync::Semaphore;
+use std::sync::Arc;
 
 type AuthClient = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
 static AUTH_CLIENT: OnceLock<Option<AuthClient>> = OnceLock::new();
-static PASSWORD_WORKERS: Semaphore = Semaphore::const_new(8);
 
 pub struct AuthHeaders {
     pub remove_credentials: bool,
@@ -22,6 +22,7 @@ pub struct AuthHeaders {
 }
 
 pub async fn authorize(
+    basic: &Arc<BasicAuth>,
     policy: &Access,
     peer: IpAddr,
     method: &Method,
@@ -47,17 +48,11 @@ pub async fn authorize(
             Box::new(response)
         };
         let (user, password) = credentials(headers).ok_or_else(unauthorized)?;
-        let hash = users.get(user.as_str()).ok_or_else(unauthorized)?.clone();
-        let permit = PASSWORD_WORKERS
-            .try_acquire()
-            .map_err(|_| Box::new(ImmediateResponse::new(StatusCode::SERVICE_UNAVAILABLE)))?;
-        // A cancelled request must still hold its permit until bcrypt finishes.
-        let valid = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            bcrypt::non_truncating_verify(password, &hash).unwrap_or(false)
-        })
-        .await
-        .unwrap_or(false);
+        let hash = users.get(user.as_str()).ok_or_else(unauthorized)?;
+        let valid = basic
+            .verify(&user, password, hash)
+            .await
+            .ok_or_else(|| Box::new(ImmediateResponse::new(StatusCode::SERVICE_UNAVAILABLE)))?;
         if !valid {
             return Err(unauthorized());
         }
@@ -81,7 +76,7 @@ fn credentials(headers: &HeaderMap) -> Option<(String, Vec<u8>)> {
     if !scheme.eq_ignore_ascii_case("basic") || encoded.len() > 2048 {
         return None;
     }
-    let decoded = BASE64_STANDARD.decode(encoded).ok()?;
+    let decoded = zeroize::Zeroizing::new(BASE64_STANDARD.decode(encoded).ok()?);
     let split = decoded.iter().position(|byte| *byte == b':')?;
     Some((
         std::str::from_utf8(&decoded[..split]).ok()?.into(),
@@ -181,6 +176,7 @@ mod tests {
 
     #[tokio::test]
     async fn basic_auth_verifies_bcrypt_and_strips_credentials() {
+        let basic = BasicAuth::new(&Default::default()).unwrap();
         let hash = bcrypt::hash("test-only", 4).unwrap();
         let policy = Access {
             allowed_ips: Vec::new(),
@@ -196,6 +192,7 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.insert(header::AUTHORIZATION, HeaderValue::from_static(value));
             let result = authorize(
+                &basic,
                 &policy,
                 "127.0.0.1".parse().unwrap(),
                 &Method::GET,

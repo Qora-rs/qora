@@ -21,6 +21,7 @@ impl ServeHttp for MetricsService {
             ("/metrics", &Method::GET | &Method::HEAD) => {
                 let mut body = String::new();
                 self.0.metrics.render(&mut body);
+                self.0.basic_auth.render(&mut body);
                 render_upstreams(&mut body, &self.0.router());
                 (
                     StatusCode::OK,

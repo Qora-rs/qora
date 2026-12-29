@@ -25,6 +25,61 @@ Basic auth accepts `username:hash` records with bcrypt hashes. For example,
 password. Use `htpasswd -B users.htpasswd another-user` to add an account
 without replacing the file. Serve authenticated routes over TLS.
 
+### Basic Auth concurrency and caching
+
+These process-wide settings apply to HTTP/1.1, HTTP/2 and HTTP/3. Restart
+Qora after changing them. The defaults in TOML are:
+
+```toml
+[runtime.basic_auth]
+workers = 0
+queue_size = 1024
+queue_timeout_ms = 3000
+cache_ttl_secs = 60
+cache_capacity = 10000
+```
+
+In YAML the same settings live under `runtime.basic_auth`:
+
+```yaml
+runtime:
+  basic_auth:
+    workers: 2
+    queue_size: 128
+    queue_timeout_ms: 1000
+    cache_ttl_secs: 60
+    cache_capacity: 10000
+```
+
+- `workers` limits simultaneous bcrypt checks. Zero uses the available
+  parallelism reported by the OS. Set a smaller number to reserve CPU
+  for proxy work under heavy authentication load.
+- `queue_size` limits additional waiting requests, including those
+  sharing an identical check. Zero disables waiting. Cached successes
+  need no worker. `queue_timeout_ms` limits the time a new job waits
+  for a worker. It does not interrupt a running bcrypt check.
+- Concurrent identical requests share a verdict. Only successful bcrypt
+  checks enter the cache. Hits do not renew the TTL. At capacity Qora
+  evicts the oldest entry. Set either cache setting to zero to disable
+  reuse across completed checks.
+- Each request still looks up the user and enforces the route's IP and
+  forward-auth policies. The cache key is an HMAC-SHA-256 of the username,
+  password and loaded bcrypt hash with a random per-process key. The
+  cache stores no plaintext password. Protect process memory and dumps:
+  disclosure of both the key and cache could allow fast password guessing.
+- After editing `basic_users_file`, trigger a configuration reload by
+  touching the main config or a watched route file. Confirm publication
+  and test the old credentials. A removed user or changed hash stops
+  matching immediately for requests using the new snapshot. A failed
+  reload leaves the previous policy active.
+
+Bad credentials return 401. Queue overflow or expiry returns 503.
+Protect public endpoints with a rate limit before Qora or an IP allowlist.
+Route `rate_limit` middleware runs after authorization. Different password
+guesses for a known user can still consume all bcrypt workers.
+
+### Digest and forward authentication
+
 Digest auth is an alternative to Basic. Set
 `access.digest: {realm: admin, users_file: /etc/qora/digest-users}`. The file
 contains `username:realm:hash` records where `hash` is the lowercase hex SHA-256

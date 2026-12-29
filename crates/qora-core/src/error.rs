@@ -51,6 +51,10 @@ pub enum ConfigError {
     Io(#[from] io::Error),
     #[error("yaml error: {0}")]
     Yaml(String),
+    #[error("toml error: {0}")]
+    Toml(String),
+    #[error("file provider: {0}")]
+    FileProvider(String),
 }
 
 /// Error returned by a middleware factory or by a middleware at runtime.

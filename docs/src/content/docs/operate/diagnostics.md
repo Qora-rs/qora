@@ -66,7 +66,9 @@ checks the monitoring listener.
   port, scheme and SNI. Check forward-auth availability and both RPC
   transports. A trapped WASM module, invalid JSON, undeclared output or
   oversized buffered response can also fail here.
-- **503:** inspect every health flag, the circuit cooldown and the
+- **503:** on a Basic Auth route check `qora_basic_auth_rejected_total`
+  and `qora_basic_auth_queued` for [authentication overload](../../configure/access/#basic-auth-concurrency-and-caching).
+  Also inspect every health flag, the circuit cooldown and the
   process-wide buffered exchange limit. Confirm discovery published at
   least one usable endpoint.
 - **504 or timeout:** measure connect time, time to first byte and
@@ -79,7 +81,7 @@ checks the monitoring listener.
 
 ## Confirm a configuration change
 
-The control loop checks YAML modification time every 500 ms. Docker
+The control loop checks the main configuration and [route files](../../configure/files/) every 500 ms. Docker
 polling defaults to 2,000 ms and has a 500 ms lower bound. Compilation,
 network I/O and certificate work can extend the observed delay.
 

@@ -1,7 +1,7 @@
 # Qora
 
 Qora is a Rust reverse proxy for HTTP/1.1, HTTP/2 and HTTP/3. It uses Pingora
-for TCP and Quinn for QUIC. Routes come from YAML or Docker Compose and Swarm
+for TCP and Quinn for QUIC. Routes come from YAML, TOML or Docker Compose and Swarm
 services labeled with `qora.*`. Qora supports health-based load balancing,
 route-level access policies, ACME certificates and Prometheus metrics.
 
@@ -10,6 +10,25 @@ route-level access policies, ACME certificates and Prometheus metrics.
 [Qora vs. nginx and Traefik](https://qora-rs.github.io/qora/operate/traefik-benchmark/) ·
 [Quick start source](docs/src/content/docs/start/quickstart.mdx) ·
 [Configuration reference source](docs/src/content/docs/configure/reference.md)
+
+## Qora 0.3.1
+
+Basic Auth now shares concurrent password checks, queues bursts and caches
+successful checks for 60 seconds by default. See [settings and security
+considerations](docs/src/content/docs/configure/access.md#basic-auth-concurrency-and-caching).
+
+### Separate route files
+
+Try the [main TOML file](deploy/toml/qora.toml) and its
+[API route](deploy/toml/routes.d/api.toml) with a build from this checkout:
+
+```sh
+./target/release/qora --config deploy/toml/qora.toml --check
+./target/release/qora --config deploy/toml/qora.toml
+```
+
+Set `providers.file.filename` for one file or `providers.file.directory`
+for a directory of YAML and TOML routes. See [file discovery and reload](docs/src/content/docs/configure/files.md).
 
 ## Qora 0.3.0
 

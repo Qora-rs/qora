@@ -264,6 +264,7 @@ impl ProxyHttp for QoraProxy {
             if let Some(policy) = &route.access {
                 let req = session.req_header();
                 let auth = match crate::policy::access::authorize(
+                    &self.state.basic_auth,
                     policy,
                     ctx.peer.ip(),
                     &req.method,

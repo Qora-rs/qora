@@ -212,6 +212,8 @@ def smoke(binary, directory):
     first = f"http://127.0.0.1:{one.server_port}"
     second = f"http://127.0.0.1:{two.server_port}"
     config = directory / "qora.yaml"
+    basic_users = directory / "basic-users"
+    basic_users.write_text("smoke:$2b$05$abcdefghijklmnopqrstuu0ANPjrl01cLP0UGa/sT8OXPiwzPfk1m\n")
     digest_users = directory / "digest-users"
     ha1 = hashlib.sha256(b"smoke:qora:test-only").hexdigest()
     digest_users.write_text(f"smoke:qora:{ha1}\n")
@@ -222,7 +224,8 @@ def smoke(binary, directory):
                       "quic": [f"127.0.0.1:{https_port}"],
                       "named": {"secure-bind": {"protocol": "https", "address": f"127.0.0.1:{https_port}"}},
                       "proxy_protocol": {f"127.0.0.1:{proxy_port}": ["127.0.0.1/32"]}},
-        "runtime": {"threads": 2, "quic_threads": 2, "http_redirect": "off"},
+        "runtime": {"threads": 2, "quic_threads": 2, "http_redirect": "off",
+                    "basic_auth": {"workers": 1}},
         "metrics": {"listen": f"127.0.0.1:{metrics_port}"},
         "docker": {"enabled": False},
         "tls": {"http2": True, "tls12": True,
@@ -234,6 +237,7 @@ def smoke(binary, directory):
             {"id": "stick", "path": "/stick", "upstreams": [first, second],
              "sticky_cookie": {"secure": False}},
             {"path": "/private", "access": {"allowed_ips": ["192.0.2.0/24"]}, "upstream": first},
+            {"path": "/basic", "access": {"basic_users_file": str(basic_users)}, "upstream": first},
             {"path": "/digest", "access": {"digest": {"realm": "qora", "users_file": str(digest_users)}},
              "upstream": first},
             {"path": "/proxy-source", "access": {"allowed_ips": ["192.0.2.0/24"]},
@@ -303,6 +307,11 @@ def smoke(binary, directory):
             assert curl(platform + "/auth", "-H", "Authorization: Bearer smoke") == (
                 200, "/echo|-|127.0.0.1|verified")
         assert curl(https + "/digest", "--digest", "-u", "smoke:test-only") == (200, "one")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=24) as executor:
+            responses = list(executor.map(
+                lambda _: curl(https + "/basic", "-u", "smoke:test-only"), range(24)))
+        assert responses == [(200, "one")] * 24, responses
+        assert "qora_basic_auth_checks_total 1\n" in curl(metrics + "/metrics")[1]
         assert curl(https + "/digest", "--digest", "-u", "smoke:wrong")[0] == 401
         status, challenge = curl(https + "/digest", "-i")
         assert status == 401
@@ -356,8 +365,28 @@ def smoke(binary, directory):
                  "invalid reload was not recorded")
         assert curl(http + "/") == (200, "one")
         default_route["upstream"] = second
+        basic_users.write_text("smoke:$2b$05$abcdefghijklmnopqrstuuZHDdPPl57vGSi2Jpi.TeOSHlzyP0rb6\n")
         config.write_text(json.dumps(settings))
         wait_for(lambda: curl(http + "/") == (200, "two"), "valid reload was not applied")
+        assert curl(https + "/basic", "-u", "smoke:test-only")[0] == 401
+        assert curl(https + "/basic", "-u", "smoke:changed") == (200, "one")
+        fragments = directory / "routes.d"
+        fragments.mkdir()
+        settings["providers"] = {"file": {"directory": "routes.d"}}
+        config.write_text(json.dumps(settings))
+        route = fragments / "api.toml"
+        route.write_text(f'[[routes]]\npath = "/fragment"\nupstream = "{first}"\n')
+        wait_for(lambda: curl(http + "/fragment") == (200, "one"), "missing TOML route")
+        route.write_text('[[routes]]\npath = "/fragment"\nupstream = "invalid"\n')
+        wait_for(lambda: "qora_reload_errors_total 2\n" in curl(metrics + "/metrics")[1],
+                 "bad fragment was not rejected")
+        assert curl(http + "/fragment") == (200, "one")
+        route.write_text(f'[[routes]]\npath = "/fragment"\nupstream = "{second}"\n')
+        wait_for(lambda: curl(http + "/fragment") == (200, "two"), "fragment edit ignored")
+        route.unlink()
+        wait_for(lambda: curl(http + "/fragment") == (200, "two") and
+                 not any("api.toml" in r["source"] for r in json.loads(curl(metrics + "/api/routes")[1])),
+                 "deleted fragment still active")
         exposition = curl(metrics + "/metrics")[1]
         assert '# TYPE qora_http_request_duration_seconds histogram\n' in exposition
         assert 'qora_http_requests_total{protocol="http1",class="2xx"}' in exposition

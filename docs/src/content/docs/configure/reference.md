@@ -1,11 +1,12 @@
 ---
 title: Configuration reference
-description: Qora YAML sections, defaults and reload behavior.
+description: Qora YAML and TOML sections, defaults and reload behavior.
 ---
 
 Pass `--config /path/to/qora.yaml` or set `QORA_CONFIG`. The binary defaults
-to `qora.yaml` in its working directory. Relative file paths are resolved from
-the process working directory. Check a configuration before deployment:
+to `qora.yaml`, falling back to `qora.toml` when only the latter exists.
+Relative [file provider](../files/) paths start at the main file's directory.
+Other relative paths start at the process working directory. Check before deployment:
 
 ```sh
 qora --config /etc/qora/qora.yaml --check
@@ -17,6 +18,7 @@ qora --config /etc/qora/qora.yaml --check
 | --- | --- |
 | `listeners` | TCP HTTP/HTTPS binds, QUIC binds, listener aliases and PROXY protocol |
 | `routes` | Static request matches, upstreams and policies |
+| `providers.file` | [Additional routes](../files/) from `filename` or `directory` |
 | `middlewares` | Default middleware chain; a route can override an entry by name |
 | `plugins` | [Trusted hosts, data sources, module cache and RPC services](../plugins/); restart to change |
 | `tls` | PEMs, self-signed certificates, ACME and downstream TLS policies |
@@ -73,12 +75,13 @@ See [how to choose worker counts](../../operate/runbook/#choose-worker-counts).
 | `runtime.advertise_h3` | `true` | Advertise HTTP/3 with `Alt-Svc` when a QUIC listener exists |
 | `runtime.forwarded` | `true` | Supply forwarding headers to upstreams |
 | `runtime.trusted_proxies` | `[]` | CIDRs permitted to supply incoming forwarding chains |
+| `runtime.basic_auth` | Auto workers, 1,024 waiting requests, 3 s queue timeout, 60 s TTL, 10,000 entries | [Basic Auth concurrency and caching](../access/#basic-auth-concurrency-and-caching); restart to change |
 | `runtime.http_redirect` | `issued` | Redirect HTTP for hosts with issued certificates; alternatives are `always` and `off` |
 | `runtime.https_redirect_port` | unset | Override the external HTTPS redirect port |
 | `runtime.browser_cache_secs` | `5` | Private browser TTL for eligible body-less GET requests with a `200` response; `0` disables it |
 | `log.access_log` | `false` | Enable per-request logging |
 | `log.errors` | `true` | Enable proxy error details |
-| `metrics.listen` | `"127.0.0.1:9090"` | Metrics and liveness bind; use `null` to disable |
+| `metrics.listen` | `"127.0.0.1:9090"` | Metrics and liveness bind; use `false` to disable, or `null` in YAML |
 
 `RUST_LOG` controls the log filter and defaults to `info`. See
 [observability](../../operate/observability/) for the endpoint and metric
@@ -87,7 +90,7 @@ reference.
 ## Reload or restart?
 
 Routes, global middleware, Docker discovery settings and certificate mappings
-can reload when the YAML changes. Invalid static routes or unreadable PEMs
+can reload when configuration files change. Invalid static routes or unreadable PEMs
 prevent the new routing snapshot from being applied. For a running service,
 restart after changing binds, listener aliases, PROXY policy, runtime options,
 log settings, downstream handshake policy or ACME settings.

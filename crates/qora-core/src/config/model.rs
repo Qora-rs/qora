@@ -20,10 +20,11 @@ fn default_cert_days() -> u32 {
     90
 }
 
-/// Top-level YAML configuration.
+/// Top-level YAML or TOML configuration.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct FileConfig {
+    pub providers: Providers,
     pub plugins: PluginPolicy,
     pub listeners: Listeners,
     pub tls: TlsConfig,
@@ -36,6 +37,19 @@ pub struct FileConfig {
     pub middlewares: Vec<MiddlewareSpec>,
     /// Static routes. Docker-discovered routes are merged with these.
     pub routes: Vec<RouteSpec>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Providers {
+    pub file: Option<FileProvider>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum FileProvider {
+    Filename { filename: PathBuf },
+    Directory { directory: PathBuf },
 }
 
 /// Trust boundaries are configured by the operator, never by Docker labels.
@@ -271,10 +285,33 @@ impl Default for DockerConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BasicAuthConfig {
+    pub workers: usize,
+    pub queue_size: usize,
+    pub queue_timeout_ms: u64,
+    pub cache_ttl_secs: u64,
+    pub cache_capacity: usize,
+}
+
+impl Default for BasicAuthConfig {
+    fn default() -> Self {
+        Self {
+            workers: 0,
+            queue_size: 1024,
+            queue_timeout_ms: 3000,
+            cache_ttl_secs: 60,
+            cache_capacity: 10_000,
+        }
+    }
+}
+
 /// Runtime tuning.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RuntimeConfig {
+    pub basic_auth: BasicAuthConfig,
     /// Pingora worker threads per service. 0 selects the default.
     pub threads: usize,
     /// Work-stealing scheduler for Pingora services.
@@ -301,6 +338,7 @@ pub struct RuntimeConfig {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
+            basic_auth: BasicAuthConfig::default(),
             threads: 0,
             work_stealing: true,
             upstream_keepalive_pool_size: 128,

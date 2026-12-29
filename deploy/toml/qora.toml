@@ -1,0 +1,13 @@
+[listeners]
+http = ["127.0.0.1:8080"]
+https = []
+quic = []
+
+[docker]
+enabled = false
+
+[tls.self_signed]
+enabled = false
+
+[providers.file]
+directory = "routes.d"

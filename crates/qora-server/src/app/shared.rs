@@ -16,6 +16,7 @@ pub struct SharedState {
     pub certs: Arc<CertStore>,
     pub config: Arc<FileConfig>,
     pub metrics: crate::metrics::Metrics,
+    pub basic_auth: Arc<crate::policy::basic_auth::BasicAuth>,
     /// `h3=":port"; ma=86400` when QUIC is enabled.
     pub alt_svc: Option<HeaderValue>,
     /// `private, max-age=N` for body-less GET responses; None when disabled.

@@ -1,9 +1,20 @@
 ---
-title: Upgrade to Qora 0.3.0
-description: Review new middleware contracts, deployment requirements, upgrade checks and rollback from 0.2.x.
+title: Upgrade to Qora 0.3.1
+description: Review Basic Auth caching, file discovery, middleware contracts and rollback from earlier releases.
 ---
 
-## What changed
+## Changes since 0.3.0
+
+- [Basic Auth](../../configure/access/#basic-auth-concurrency-and-caching)
+  replaces the fixed eight-check limit with a bounded queue and shared
+  checks. Successful checks are cached for 60 seconds by default. Set
+  `runtime.basic_auth.cache_ttl_secs` to `0` before startup to disable caching.
+- Existing YAML deployments can opt into [TOML and separate route files](../../configure/files/).
+  Keep the original YAML for rollback to 0.3.0.
+- [Docker discovery](../../configure/docker/) can consume exported container
+  labels without mounting the Docker socket.
+
+## Changes since 0.2.x
 
 | Area | Operator action |
 | --- | --- |
@@ -20,7 +31,7 @@ description: Review new middleware contracts, deployment requirements, upgrade c
    and a protected backup of certificate and ACME state. Record
    `qora --version`, `/api/routes` and representative latency and error rates.
 2. Build from the release tag or select a verified image digest.
-   Check for the `0.3.0` version string. For a source build use
+   Check for the `0.3.1` version string. For a source build use
    `cargo build --workspace --release --locked` from the checkout.
 3. Run `qora --config /etc/qora/qora.yaml --check` with the service's
    working directory, mounted paths and network policy. Validation may

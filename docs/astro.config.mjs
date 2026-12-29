@@ -22,7 +22,7 @@ export default defineConfig({
       editLink: { baseUrl: `${source}/edit/main/docs/` },
       sidebar: [
         { label: 'Start here', items: ['start/quickstart', 'start/architecture', 'start/deploy', 'start/migrate', 'start/upgrade', 'start/ai'] },
-        { label: 'Configure', items: ['configure/reference', 'configure/routing', 'configure/docker', 'configure/label-recipes', 'configure/access', 'configure/plugins', 'configure/rust-middleware', 'configure/tls'] },
+        { label: 'Configure', items: ['configure/reference', 'configure/files', 'configure/routing', 'configure/docker', 'configure/label-recipes', 'configure/access', 'configure/plugins', 'configure/rust-middleware', 'configure/tls'] },
         { label: 'Traffic policies', items: ['configure/edge', 'configure/resilience', 'configure/headers'] },
         { label: 'Operate', items: ['operate/observability', 'operate/runbook', 'operate/systemd', 'operate/security', 'operate/diagnostics', 'operate/release'] },
         { label: 'Performance', items: ['operate/benchmarks', 'operate/worker-benchmark', 'operate/traefik-benchmark', 'operate/scaling-benchmark'] },

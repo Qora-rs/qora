@@ -36,7 +36,9 @@ pub struct RunOptions {
 pub fn run(options: RunOptions) -> anyhow::Result<()> {
     tls::install_crypto_provider();
     let exists = options.config.exists();
-    let (mut config, mut route_errors) = match config_loader::load_file(&options.config) {
+    let mut watch = config_loader::Watch::default();
+    let (mut config, mut route_errors) = match config_loader::load_file(&options.config, &mut watch)
+    {
         Ok(loaded) => (loaded.config, loaded.route_errors),
         Err(err) if !exists && !options.check => {
             warn!(
@@ -207,6 +209,7 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
         router: ArcSwap::from_pointee(initial.router),
         certs: store,
         metrics: crate::metrics::Metrics::new(!metrics_addrs.is_empty()),
+        basic_auth: crate::policy::basic_auth::BasicAuth::new(&config.runtime.basic_auth)?,
         alt_svc,
         browser_cache: crate::policy::browser_cache::header_value(
             config.runtime.browser_cache_secs,
@@ -223,6 +226,7 @@ pub fn run(options: RunOptions) -> anyhow::Result<()> {
         state: state.clone(),
         registry,
         config_path: options.config,
+        watch,
         file_routes,
         docker_routes,
         initial_hosts,

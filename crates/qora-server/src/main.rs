@@ -26,9 +26,9 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
     about = "HTTP/1.1, HTTP/2 and HTTP/3 reverse proxy"
 )]
 struct Args {
-    /// Configuration file (YAML).
-    #[arg(short, long, env = "QORA_CONFIG", default_value = "qora.yaml")]
-    config: PathBuf,
+    /// Configuration file (YAML or TOML). Defaults to qora.yaml, then qora.toml.
+    #[arg(short, long, env = "QORA_CONFIG")]
+    config: Option<PathBuf>,
     /// Validate configuration and exit.
     #[arg(long)]
     check: bool,
@@ -46,7 +46,15 @@ fn main() {
         .format_timestamp_millis()
         .init();
     if let Err(err) = app::run(app::RunOptions {
-        config: args.config,
+        config: args.config.unwrap_or_else(|| {
+            if !std::path::Path::new("qora.yaml").exists()
+                && std::path::Path::new("qora.toml").exists()
+            {
+                "qora.toml".into()
+            } else {
+                "qora.yaml".into()
+            }
+        }),
         check: args.check,
     }) {
         eprintln!("qora: {err:#}");

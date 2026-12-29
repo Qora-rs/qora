@@ -1,0 +1,6 @@
+[[routes]]
+id = "api"
+path = "/api"
+strip_prefix = true
+upstream = "http://127.0.0.1:9000"
+middlewares = ["request_id", { headers = { response_set = { x-route = "api" } } }]

@@ -32,6 +32,7 @@ arc-swap.workspace = true
 bytes.workspace = true
 base64.workspace = true
 bcrypt.workspace = true
+zeroize = "1"
 clap.workspace = true
 env_logger.workspace = true
 futures-util.workspace = true
@@ -58,6 +59,7 @@ rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml_ng.workspace = true
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

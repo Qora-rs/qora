@@ -37,6 +37,13 @@ scrape_configs:
 | `qora_upstream_errors_total` | Counter for upstream proxy errors |
 | `qora_reloads_total` | Counter for published routing snapshots |
 | `qora_reload_errors_total` | Counter for rejected or failed reloads |
+| `qora_basic_auth_cache_hits_total` | Successful bcrypt results reused from memory |
+| `qora_basic_auth_cache_misses_total` | Known-user requests without a cached result, including joins and rejections |
+| `qora_basic_auth_joined_total` | Requests sharing an unfinished bcrypt check |
+| `qora_basic_auth_queued` | Occupied waiting slots, including shared checks |
+| `qora_basic_auth_rejected_total` | Queue overflow, timed-out jobs or jobs stopped without a verdict; excludes bad passwords |
+| `qora_basic_auth_checks_total` | Completed bcrypt checks, including invalid passwords |
+| `qora_basic_auth_bcrypt_seconds_total` | Cumulative elapsed seconds inside bcrypt, excluding queue time |
 | `qora_tls_passthrough_total` | Counter by `decision` (`local`, `upstream`, `reject`, `error`); a tunnel error can follow an earlier routing decision |
 | `qora_routes` | Gauge for active routing entries |
 | `qora_upstream_healthy` | Gauge by `route` and `endpoint`; emitted for configured health checks |

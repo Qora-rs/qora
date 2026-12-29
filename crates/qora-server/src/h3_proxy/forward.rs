@@ -92,6 +92,7 @@ pub async fn handle(
 
         if let Some(policy) = &route.access {
             let auth = match crate::policy::access::authorize(
+                &shared.state.basic_auth,
                 policy,
                 peer.ip(),
                 &parts.method,

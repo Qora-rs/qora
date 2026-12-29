@@ -1,6 +1,8 @@
-//! YAML loading and validation. Static route errors are collected so callers
+//! YAML and TOML loading. Static route errors are collected so callers
 //! can report them together before rejecting startup or reload.
 
+mod files;
+pub use files::Watch;
 use std::path::Path;
 
 use qora_core::config::{FileConfig, RouteSpec};
@@ -71,15 +73,36 @@ pub struct LoadedConfig {
     pub route_errors: Vec<String>,
 }
 
-/// Load `path`, tolerating individual bad routes.
-pub fn load_file(path: &Path) -> Result<LoadedConfig, ConfigError> {
+pub fn load_file(path: &Path, watch: &mut Watch) -> Result<LoadedConfig, ConfigError> {
+    watch.begin(path);
     let text = std::fs::read_to_string(path)?;
-    load_str(&text, Some(&path.display().to_string()))
+    parse(&text, Some(path), watch)
 }
 
+#[cfg(test)]
 pub fn load_str(text: &str, source: Option<&str>) -> Result<LoadedConfig, ConfigError> {
-    let value: Value =
-        serde_yaml_ng::from_str(text).map_err(|err| ConfigError::Yaml(err.to_string()))?;
+    parse(text, source.map(Path::new), &mut Watch::default())
+}
+
+fn document(text: &str, path: &Path) -> Result<Value, ConfigError> {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+    {
+        toml::from_str(text).map_err(|err| ConfigError::Toml(format!("{}: {err}", path.display())))
+    } else {
+        serde_yaml_ng::from_str(text)
+            .map_err(|err| ConfigError::Yaml(format!("{}: {err}", path.display())))
+    }
+}
+
+fn parse(
+    text: &str,
+    source: Option<&Path>,
+    watch: &mut Watch,
+) -> Result<LoadedConfig, ConfigError> {
+    let path = source.unwrap_or(Path::new("config"));
+    let value = document(text, path)?;
     let mut mapping = match value {
         Value::Null => serde_yaml_ng::Mapping::new(),
         Value::Mapping(mapping) => mapping,
@@ -95,11 +118,56 @@ pub fn load_str(text: &str, source: Option<&str>) -> Result<LoadedConfig, Config
     if mapping.remove(Value::String("stats".to_string())).is_some() {
         log::warn!("`stats` is obsolete; configure the Prometheus listener with `metrics.listen`");
     }
-    let mut config: FileConfig = serde_yaml_ng::from_value(Value::Mapping(mapping))
-        .map_err(|err| ConfigError::Yaml(err.to_string()))?;
+    // TOML has no null scalar. Accept false for the optional metrics bind.
+    if let Some(Value::Mapping(metrics)) = mapping.get_mut("metrics") {
+        if let Some(listen @ Value::Bool(false)) = metrics.get_mut("listen") {
+            *listen = Value::Null;
+        }
+    }
+    let mut config: FileConfig =
+        serde_yaml_ng::from_value(Value::Mapping(mapping)).map_err(|err| {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+            {
+                ConfigError::Toml(format!("{}: {err}", path.display()))
+            } else {
+                ConfigError::Yaml(format!("{}: {err}", path.display()))
+            }
+        })?;
 
     let mut route_errors = Vec::new();
-    config.routes = parse_routes(routes_value, source, &mut route_errors);
+    let basic = &config.runtime.basic_auth;
+    if basic.workers > tokio::sync::Semaphore::MAX_PERMITS
+        || basic.queue_size > tokio::sync::Semaphore::MAX_PERMITS
+    {
+        route_errors
+            .push("runtime.basic_auth workers or queue_size exceeds semaphore capacity".into());
+    }
+    config.routes = parse_routes(
+        routes_value,
+        source.map(|s| s.to_string_lossy()).as_deref(),
+        &mut route_errors,
+    );
+    for file in watch.routes(path, config.providers.file.as_ref())? {
+        let name = file.display().to_string();
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| ConfigError::FileProvider(format!("{name}: {e}")))?;
+        let mut fragment = document(&text, file)?;
+        let Some(routes) = fragment
+            .as_mapping_mut()
+            .filter(|map| map.len() == 1)
+            .and_then(|map| map.remove("routes"))
+            .filter(Value::is_sequence)
+        else {
+            return Err(ConfigError::FileProvider(format!(
+                "{name}: expected only a top-level `routes` list"
+            )));
+        };
+        config
+            .routes
+            .extend(parse_routes(Some(routes), Some(&name), &mut route_errors));
+    }
     for (address, trusted) in &config.listeners.proxy_protocol {
         if trusted.is_empty()
             || address.port() == 0
@@ -274,6 +342,85 @@ pub fn validate_listeners(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toml_main_and_mixed_route_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qora.toml");
+        let routes = dir.path().join("routes");
+        std::fs::create_dir(&routes).unwrap();
+        std::fs::write(
+            &path,
+            r#"
+            [providers.file]
+            directory = "routes"
+            [metrics]
+            listen = false
+            [[routes]]
+            path = "/inline"
+            upstream = "http://localhost:9000"
+        "#,
+        )
+        .unwrap();
+        std::fs::write(
+            routes.join("b.yml"),
+            "routes: [{path: /b, upstream: 'http://localhost:9002'}]",
+        )
+        .unwrap();
+        std::fs::write(
+            routes.join("a.toml"),
+            r#"
+            [[routes]]
+            path = "/a"
+            upstream = "http://localhost:9001"
+            middlewares = ["request_id", {headers = {response_set = {x-test = "ok"}}}]
+        "#,
+        )
+        .unwrap();
+        std::fs::write(routes.join(".tmp.yaml"), "broken").unwrap();
+        let mut watch = Watch::default();
+        let loaded = load_file(&path, &mut watch).unwrap();
+        assert!(loaded.route_errors.is_empty(), "{:?}", loaded.route_errors);
+        assert!(loaded.config.metrics.listen.is_none());
+        let list = loaded.config.routes;
+        assert_eq!(
+            list.iter()
+                .map(|r| r.path.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            ["/inline", "/a", "/b"]
+        );
+        assert_eq!(list[1].middlewares.len(), 2);
+        assert!(!watch.changed(&path));
+        std::fs::remove_file(routes.join("b.yml")).unwrap();
+        assert!(watch.changed(&path));
+    }
+
+    #[test]
+    fn single_file_recovers_and_rejects_global_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("qora.yaml");
+        let file = dir.path().join("api.toml");
+        let mut watch = Watch::default();
+        std::fs::write(&main, "providers: {file: {filename: api.toml}}").unwrap();
+        assert!(load_file(&main, &mut watch).is_err());
+        assert!(!watch.changed(&main));
+        std::fs::write(&file, "routes = []\n[plugins]").unwrap();
+        assert!(watch.changed(&main));
+        assert!(load_file(&main, &mut watch).is_err());
+        std::fs::write(&file, "routes = []").unwrap();
+        assert!(watch.changed(&main));
+        assert!(load_file(&main, &mut watch)
+            .unwrap()
+            .config
+            .routes
+            .is_empty());
+        std::fs::write(
+            &main,
+            "providers: {file: {filename: api.toml, directory: routes}}",
+        )
+        .unwrap();
+        assert!(load_file(&main, &mut watch).is_err());
+    }
 
     #[test]
     fn bad_route_is_isolated() {
